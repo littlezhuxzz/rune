@@ -841,7 +841,10 @@ fn import_decoded_tracks_combined_shader_resource_state() {
     let planes = Arc::new(DecodedPlanes {
         resource,
         size: [16, 16],
-        fences: Arc::new(VideoFences { ready, release }),
+        format: Format::Nv12Video,
+        crop: None,
+        fences: Some(Arc::new(VideoFences { ready, release })),
+        d3d12_sync: None,
         device: raw.as_raw() as usize,
     });
     let expected =
@@ -861,6 +864,7 @@ fn import_decoded_tracks_combined_shader_resource_state() {
         1,
         Format::Nv12Video,
         ColorInfo::default(),
+        None,
         Orient::default(),
     );
     let _ = render(
@@ -885,7 +889,7 @@ fn import_decoded_tracks_combined_shader_resource_state() {
         assert_eq!(raw_tex.committed_subresource_state(plane as u32), expected);
     }
     // SAFETY: plain read of the completed fence value after draining past `release_decoded`.
-    let completed = unsafe { planes.fences.release.GetCompletedValue() };
+    let completed = unsafe { planes.fences.as_ref().unwrap().release.GetCompletedValue() };
     assert_ne!(
         completed,
         u64::MAX,

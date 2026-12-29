@@ -274,7 +274,7 @@ fn classify_open_failure_distinguishes_missing_explicit_device_from_generic_open
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux_ffi_tests {
     #![allow(unsafe_code, clippy::unwrap_used)]
 

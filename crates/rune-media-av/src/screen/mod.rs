@@ -68,13 +68,13 @@
 )]
 mod apple;
 mod fake;
-#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), test))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), all(test, not(target_env = "ohos"))))]
 #[cfg_attr(not(all(target_os = "linux", not(target_env = "ohos"))), allow(dead_code))]
 mod linux;
 #[cfg(any(target_env = "ohos", test))]
 #[cfg_attr(not(target_env = "ohos"), allow(dead_code))]
 mod ohos;
-#[cfg(test)]
+#[cfg(all(test, not(target_env = "ohos")))]
 mod linux_tests;
 #[cfg(test)]
 mod tests;

@@ -90,6 +90,7 @@ pub struct ErasedOhosSpec {
     #[doc(hidden)] pub wide_color_blend: WideColorBlend,
     #[doc(hidden)] pub wide_color_depth: WideColorDepth,
     #[doc(hidden)] pub frame_latency: Option<u32>,
+    #[doc(hidden)] pub compositor_features: rune_gpu::Features,
     #[doc(hidden)] pub runtime: Box<dyn OhosRuntimeTarget>,
 }
 
@@ -103,6 +104,7 @@ impl ErasedOhosSpec {
         let wide_color_blend = app.wide_color_blend;
         let wide_color_depth = app.wide_color_depth;
         let frame_latency = app.frame_latency;
+        let compositor_features = app.compositor.as_ref().map_or(rune_gpu::Features::empty(), |c| c.features());
         let compositor = app.compositor.take();
         let on_window = app.on_window.take();
         let on_ready = app.on_ready.take();
@@ -131,6 +133,7 @@ impl ErasedOhosSpec {
             wide_color_blend,
             wide_color_depth,
             frame_latency,
+            compositor_features,
             runtime,
         }
     }

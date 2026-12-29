@@ -5,9 +5,15 @@ use core::ffi::CStr;
 use std::ffi::CString;
 
 use super::VulkanError;
-use super::instance::VulkanInstanceShared;
+use super::device::VulkanDeviceShared;
+use super::instance::{VulkanAdapter, VulkanInstanceShared};
+use super::pipeline_check::VulkanPipelineLimits;
+use super::shader_f16::ShaderF16Mode;
 use super::vk_ffi as vk;
-use crate::types::Features;
+use crate::types::{
+    Features, Label, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureFormatFeatureFlags, TextureFormatFeatures, TextureUsages, TextureViewDimension,
+};
 
 /// All six 16-bit normalized formats gated by [`Features::TEXTURE_FORMAT_16BIT_NORM`].
 pub(crate) const NORM16_FORMATS: [vk::Format; 6] = [
@@ -92,6 +98,39 @@ pub(crate) fn has_importable_dmabuf_modifier(
     })
 }
 
+/// Returns `true` when at least one explicit DRM format modifier in `modifiers` has `1..=4`
+/// memory planes, advertises linear-filterable `SAMPLED_IMAGE`, and is importable as a
+/// `DMA_BUF_EXT` image with `MUTABLE_FORMAT | EXTENDED_USAGE` for per-plane direct sampling
+/// (either non-disjoint, or disjoint when multi-plane with `DISJOINT`).
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+pub(crate) fn has_importable_sampled_planar_modifier(
+    modifiers: &[vk::DrmFormatModifierPropertiesEXT],
+    mut is_importable: impl FnMut(u64, vk::ImageCreateFlags) -> bool,
+) -> bool {
+    let sampled_linear =
+        vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+    let base_flags = vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
+    modifiers.iter().any(|entry| {
+        let modifier = entry.drm_format_modifier;
+        let planes = entry.drm_format_modifier_plane_count;
+        let tiling = entry.drm_format_modifier_tiling_features;
+        if modifier == DRM_FORMAT_MOD_INVALID
+            || planes == 0
+            || planes > MAX_DMABUF_PLANES
+            || !tiling.contains(sampled_linear)
+        {
+            return false;
+        }
+        if is_importable(modifier, base_flags) {
+            return true;
+        }
+        planes > 1
+            && tiling.contains(vk::FormatFeatureFlags::DISJOINT)
+            && is_importable(modifier, base_flags | vk::ImageCreateFlags::DISJOINT)
+    })
+}
+
 /// Probes optional format-backed [`Features`] (`TEXTURE_FORMAT_16BIT_NORM`, and on Linux
 /// `TEXTURE_FORMAT_NV12` / `TEXTURE_FORMAT_P010` for explicit-modifier DMA-BUF import).
 #[must_use]
@@ -101,12 +140,15 @@ pub(crate) fn probe(
     device_api_version: u32,
     supported_extensions: &[CString],
 ) -> Features {
+    let mut features = Features::MULTISAMPLE_ARRAY;
+    if instance.raw.has_props2() {
+        features |= Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    }
     if device_api_version < vk::API_VERSION_1_1 || !instance.raw.has_props2() {
-        return Features::empty();
+        return features;
     }
 
-    let mut features = Features::empty();
-    if supports_16bit_norm_with(|format| {
+    let optimal_features = |format: vk::Format| {
         let mut props2 = vk::FormatProperties2::default();
         // SAFETY: `device_api_version >= 1.1` guarantees core 1.1
         // `vkGetPhysicalDeviceFormatProperties2` on both instance and `physical_device`, and
@@ -117,7 +159,8 @@ pub(crate) fn probe(
                 .get_physical_device_format_properties2(physical_device, format, &mut props2);
         }
         props2.format_properties.optimal_tiling_features
-    }) {
+    };
+    if supports_16bit_norm_with(optimal_features) {
         features |= Features::TEXTURE_FORMAT_16BIT_NORM;
     }
 
@@ -125,17 +168,28 @@ pub(crate) fn probe(
     if can_query_dmabuf_modifiers(device_api_version, true, |ext| {
         supported_extensions.iter().any(|e| e.as_c_str() == ext)
     }) {
+        let has_ycbcr = query_sampler_ycbcr_conversion(&instance.raw, physical_device);
+        let sampled_linear = vk::FormatFeatureFlags::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+        let nv12_planes = [vk::Format::R8_UNORM, vk::Format::R8G8_UNORM];
+        let can_sample_nv12 =
+            has_ycbcr && nv12_planes.iter().all(|&f| optimal_features(f).contains(sampled_linear));
         if query_dmabuf_format_importable(
             &instance.raw,
             physical_device,
             vk::Format::G8_B8R8_2PLANE_420_UNORM,
+            if can_sample_nv12 { &nv12_planes } else { &[] },
         ) {
             features |= Features::TEXTURE_FORMAT_NV12;
         }
+        let p010_planes = [vk::Format::R16_UNORM, vk::Format::R16G16_UNORM];
+        let can_sample_p010 =
+            has_ycbcr && p010_planes.iter().all(|&f| optimal_features(f).contains(sampled_linear));
         if query_dmabuf_format_importable(
             &instance.raw,
             physical_device,
             vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+            if can_sample_p010 { &p010_planes } else { &[] },
         ) {
             features |= Features::TEXTURE_FORMAT_P010;
         }
@@ -147,10 +201,26 @@ pub(crate) fn probe(
 }
 
 #[cfg(target_os = "linux")]
+fn query_sampler_ycbcr_conversion(
+    instance: &vk::Instance,
+    physical_device: vk::PhysicalDevice,
+) -> bool {
+    let mut ycbcr = vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default();
+    let mut features2 = vk::PhysicalDeviceFeatures2::default();
+    // SAFETY: caller verified Vulkan 1.1+ and `has_props2()`; both structs stay live on the stack.
+    unsafe {
+        vk::push_next(&mut features2, &mut ycbcr);
+        instance.get_physical_device_features2(physical_device, &mut features2);
+    }
+    ycbcr.sampler_ycbcr_conversion == vk::TRUE
+}
+
+#[cfg(target_os = "linux")]
 fn query_dmabuf_format_importable(
     instance: &vk::Instance,
     physical_device: vk::PhysicalDevice,
     format: vk::Format,
+    sampled_plane_formats: &[vk::Format],
 ) -> bool {
     let mut list_count = vk::DrmFormatModifierPropertiesListEXT::default();
     let mut props2 = vk::FormatProperties2::default();
@@ -178,9 +248,31 @@ fn query_dmabuf_format_importable(
     }
     raw.truncate((list.drm_format_modifier_count as usize).min(count));
 
-    has_importable_dmabuf_modifier(&raw, |modifier, flags| {
-        query_dmabuf_modifier_importable(instance, physical_device, format, modifier, flags)
-    })
+    if has_importable_dmabuf_modifier(&raw, |modifier, flags| {
+        query_dmabuf_modifier_importable(
+            instance,
+            physical_device,
+            format,
+            modifier,
+            vk::ImageUsageFlags::TRANSFER_SRC,
+            flags,
+            &[],
+        )
+    }) {
+        return true;
+    }
+    !sampled_plane_formats.is_empty()
+        && has_importable_sampled_planar_modifier(&raw, |modifier, flags| {
+            query_dmabuf_modifier_importable(
+                instance,
+                physical_device,
+                format,
+                modifier,
+                vk::ImageUsageFlags::SAMPLED,
+                flags,
+                sampled_plane_formats,
+            )
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -189,7 +281,9 @@ fn query_dmabuf_modifier_importable(
     physical_device: vk::PhysicalDevice,
     format: vk::Format,
     modifier: u64,
+    usage: vk::ImageUsageFlags,
     flags: vk::ImageCreateFlags,
+    view_formats: &[vk::Format],
 ) -> bool {
     let mut ext_info = vk::PhysicalDeviceExternalImageFormatInfo {
         handle_type: vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
@@ -200,11 +294,16 @@ fn query_dmabuf_modifier_importable(
         sharing_mode: vk::SharingMode::EXCLUSIVE,
         ..Default::default()
     };
+    let mut format_list = vk::ImageFormatListCreateInfo {
+        view_format_count: view_formats.len() as u32,
+        p_view_formats: view_formats.as_ptr(),
+        ..Default::default()
+    };
     let mut fmt_info = vk::PhysicalDeviceImageFormatInfo2 {
         format,
         ty: vk::ImageType::TYPE_2D,
         tiling: vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT,
-        usage: vk::ImageUsageFlags::TRANSFER_SRC,
+        usage,
         flags,
         ..Default::default()
     };
@@ -214,6 +313,9 @@ fn query_dmabuf_modifier_importable(
     let res = unsafe {
         vk::push_next(&mut fmt_info, &mut ext_info);
         vk::push_next(&mut fmt_info, &mut mod_info);
+        if !view_formats.is_empty() {
+            vk::push_next(&mut fmt_info, &mut format_list);
+        }
         vk::push_next(&mut img_props, &mut ext_props);
         instance.get_physical_device_image_format_properties2(
             physical_device,
@@ -229,19 +331,19 @@ fn query_dmabuf_modifier_importable(
 }
 
 /// Validates that `adapter_features` satisfies every bit in `required_features` and returns
-/// whether `Features::SHADER_F16` should be enabled on the logical device.
+/// the [`ShaderF16Mode`] to enable on the logical device.
 pub(crate) fn validate_required_features(
     adapter_features: Features,
     required_features: Features,
-) -> Result<bool, VulkanError> {
-    let enable_shader_f16 = super::shader_f16::resolve_requested(adapter_features, required_features)
+) -> Result<ShaderF16Mode, VulkanError> {
+    let shader_f16_mode = super::shader_f16::resolve_requested(adapter_features, required_features)
         .map_err(VulkanError::Unsupported)?;
     if !(required_features - adapter_features).is_empty() {
         return Err(VulkanError::Unsupported(
             "required feature is not supported by this Vulkan adapter",
         ));
     }
-    Ok(enable_shader_f16)
+    Ok(shader_f16_mode)
 }
 
 /// Resolves the enabled [`Features`] reported by a logical Vulkan device from the caller's
@@ -251,7 +353,7 @@ pub(crate) fn validate_required_features(
 pub(crate) fn resolve_device_features(
     required_features: Features,
     enabled_extensions: &[&CStr],
-    enable_shader_f16: bool,
+    shader_f16_mode: ShaderF16Mode,
     enabled_v10: &vk::PhysicalDeviceFeatures,
 ) -> Features {
     let mut features = required_features;
@@ -260,8 +362,14 @@ pub(crate) fn resolve_device_features(
     {
         features.remove(Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
     }
-    if !enable_shader_f16 {
+    if !enabled_extensions.contains(&vk::EXT_FRAGMENT_DENSITY_MAP_NAME) {
+        features.remove(Features::VULKAN_FRAGMENT_DENSITY_MAP);
+    }
+    if !shader_f16_mode.allows_storage() {
         features.remove(Features::SHADER_F16);
+    }
+    if !shader_f16_mode.allows_arithmetic() {
+        features.remove(Features::SHADER_F16_ARITHMETIC);
     }
     super::pipeline_check::mask_unsupported_raster_features(
         &mut features,
@@ -269,4 +377,267 @@ pub(crate) fn resolve_device_features(
         enabled_v10.fill_mode_non_solid == vk::TRUE,
     );
     features
+}
+
+/// Sentinel error message returned when a Vulkan device does not report a requested texture
+/// `sample_count`; `exports::resources::report_texture_error` enriches it with format and count.
+pub(crate) const UNSUPPORTED_SAMPLE_COUNT_ERR: &str =
+    "device does not support requested sample_count for texture";
+
+/// Formats the validation error message for an unsupported `(format, sample_count)` pair.
+#[must_use]
+pub(crate) fn format_unsupported_sample_count_error(
+    label: Option<&str>,
+    format: TextureFormat,
+    sample_count: u32,
+) -> String {
+    let detail = format!(
+        "unsupported Vulkan feature: device does not support sample_count {sample_count} for texture format {format:?}",
+    );
+    match label {
+        Some(label) if !label.is_empty() => format!("{label}: {detail}"),
+        _ => detail,
+    }
+}
+
+const ALL_MULTISAMPLE_FLAGS: TextureFormatFeatureFlags = TextureFormatFeatureFlags::MULTISAMPLE_X2
+    .union(TextureFormatFeatureFlags::MULTISAMPLE_X4)
+    .union(TextureFormatFeatureFlags::MULTISAMPLE_X8)
+    .union(TextureFormatFeatureFlags::MULTISAMPLE_X16);
+
+/// Converts Vulkan `VkSampleCountFlags` into `TextureFormatFeatureFlags::MULTISAMPLE_X*` bits.
+#[must_use]
+pub(crate) fn sample_counts_to_format_flags(
+    counts: vk::SampleCountFlags,
+) -> TextureFormatFeatureFlags {
+    let mut flags = TextureFormatFeatureFlags::empty();
+    if counts.contains(vk::SampleCountFlags::TYPE_2) {
+        flags |= TextureFormatFeatureFlags::MULTISAMPLE_X2;
+    }
+    if counts.contains(vk::SampleCountFlags::TYPE_4) {
+        flags |= TextureFormatFeatureFlags::MULTISAMPLE_X4;
+    }
+    if counts.contains(vk::SampleCountFlags::TYPE_8) {
+        flags |= TextureFormatFeatureFlags::MULTISAMPLE_X8;
+    }
+    if counts.contains(vk::SampleCountFlags::TYPE_16) {
+        flags |= TextureFormatFeatureFlags::MULTISAMPLE_X16;
+    }
+    flags
+}
+
+/// Returns the `VkPhysicalDeviceLimits::framebuffer*SampleCounts` mask applicable to `format`.
+#[must_use]
+pub(crate) fn framebuffer_sample_counts_for_format(
+    format: TextureFormat,
+    limits: VulkanPipelineLimits,
+) -> vk::SampleCountFlags {
+    if !format.is_depth_stencil_format() {
+        return limits.framebuffer_color_sample_counts;
+    }
+    let mut mask = vk::SampleCountFlags::TYPE_1
+        | vk::SampleCountFlags::TYPE_2
+        | vk::SampleCountFlags::TYPE_4
+        | vk::SampleCountFlags::TYPE_8
+        | vk::SampleCountFlags::TYPE_16;
+    if format.has_depth_aspect() {
+        mask &= limits.framebuffer_depth_sample_counts;
+    }
+    if format.has_stencil_aspect() {
+        mask &= limits.framebuffer_stencil_sample_counts;
+    }
+    mask
+}
+
+/// Queries `vkGetPhysicalDeviceImageFormatProperties2` for an owned optimal-tiling image.
+///
+/// Returns `None` when the `properties2` entry point is unavailable, and
+/// `Some(ImageFormatProperties::default())` (empty `sample_counts`) when the driver rejects the
+/// `(format, dimension, usage)` combination (such as `VK_ERROR_FORMAT_NOT_SUPPORTED`).
+pub(crate) fn query_image_format_properties(
+    instance: &VulkanInstanceShared,
+    physical_device: vk::PhysicalDevice,
+    format: TextureFormat,
+    dimension: TextureDimension,
+    usage: TextureUsages,
+) -> Option<vk::ImageFormatProperties> {
+    if !instance.raw.has_props2() {
+        return None;
+    }
+    let info = vk::PhysicalDeviceImageFormatInfo2 {
+        format: super::texture_format_to_vk(format),
+        ty: super::texture_dim_to_vk(dimension),
+        tiling: vk::ImageTiling::OPTIMAL,
+        usage: super::texture::owned_image_usage_to_vk(usage, format),
+        flags: vk::ImageCreateFlags::empty(),
+        ..Default::default()
+    };
+    let mut props = vk::ImageFormatProperties2::default();
+    // SAFETY: `info` and `props` are stack-allocated with valid Vulkan headers.
+    match unsafe {
+        instance.raw.get_physical_device_image_format_properties2(
+            physical_device,
+            &info,
+            &mut props,
+        )
+    } {
+        Ok(()) => Some(props.image_format_properties),
+        Err(vk::Result::ERROR_EXTENSION_NOT_PRESENT) => None,
+        Err(_) => Some(vk::ImageFormatProperties::default()),
+    }
+}
+
+/// Computes adapter-reported [`TextureFormatFeatures`] for `format`, updating `MULTISAMPLE_X*`
+/// from `query_image_props` intersected with `limits` for renderable uncompressed formats.
+#[must_use]
+pub(crate) fn texture_format_features_with(
+    format: TextureFormat,
+    adapter_features: Features,
+    limits: VulkanPipelineLimits,
+    query_image_props: impl FnOnce() -> Option<vk::ImageFormatProperties>,
+) -> TextureFormatFeatures {
+    let mut out = format.guaranteed_format_features(adapter_features);
+    if !out.allowed_usages.contains(TextureUsages::RENDER_ATTACHMENT)
+        || format.is_compressed()
+        || format.is_multi_planar_format()
+    {
+        return out;
+    }
+    let Some(props) = query_image_props() else {
+        return out;
+    };
+    let supported = props.sample_counts & framebuffer_sample_counts_for_format(format, limits);
+    let msaa_flags = sample_counts_to_format_flags(supported);
+    out.flags.remove(ALL_MULTISAMPLE_FLAGS);
+    out.flags |= msaa_flags;
+    if msaa_flags.is_empty() {
+        out.flags.remove(TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+    }
+    out
+}
+
+/// Returns adapter-reported [`TextureFormatFeatures`] for `format` on `adapter`.
+#[must_use]
+pub(crate) fn texture_format_features(
+    adapter: &VulkanAdapter,
+    format: TextureFormat,
+) -> TextureFormatFeatures {
+    texture_format_features_with(format, adapter.features, adapter.pipeline_limits, || {
+        query_image_format_properties(
+            &adapter.instance,
+            adapter.physical_device,
+            format,
+            TextureDimension::D2,
+            TextureUsages::RENDER_ATTACHMENT,
+        )
+    })
+}
+
+/// Validates `desc.sample_count` and multisampled texture constraints against `features`,
+/// `limits`, and `query_image_props`.
+pub(crate) fn validate_sample_count_with(
+    features: Features,
+    limits: VulkanPipelineLimits,
+    desc: &TextureDescriptor<Label<'_>, &[TextureFormat]>,
+    query_image_props: impl FnOnce() -> Option<vk::ImageFormatProperties>,
+) -> Result<(), VulkanError> {
+    if desc.sample_count == 1 {
+        return Ok(());
+    }
+    let adapter_specific = features.contains(Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+    let allow_array = features.contains(Features::MULTISAMPLE_ARRAY);
+    let sample = if adapter_specific {
+        super::try_sample_count_to_vk(desc.sample_count).ok_or(VulkanError::InvalidArgument(
+            "texture sample_count must be 1, 2, 4, 8, or 16",
+        ))?
+    } else {
+        if desc.sample_count != 4 {
+            return Err(VulkanError::InvalidArgument("texture sample_count must be 1 or 4"));
+        }
+        vk::SampleCountFlags::TYPE_4
+    };
+    let bad_layers = !allow_array && desc.size.depth_or_array_layers != 1;
+    if desc.dimension != TextureDimension::D2
+        || desc.mip_level_count != 1
+        || bad_layers
+        || !desc.usage.contains(TextureUsages::RENDER_ATTACHMENT)
+        || desc.usage.intersects(TextureUsages::STORAGE_BINDING | TextureUsages::STORAGE_ATOMIC)
+        || desc.format.is_compressed()
+    {
+        return Err(VulkanError::InvalidArgument(if allow_array {
+            "multisampled texture must be 2D, 1 mip, uncompressed, with RENDER_ATTACHMENT and no STORAGE_BINDING"
+        } else {
+            "multisampled texture must be 2D, 1 mip, 1 layer, uncompressed, with RENDER_ATTACHMENT and no STORAGE_BINDING"
+        }));
+    }
+    let guaranteed = desc.format.guaranteed_format_features(
+        features | Features::DEPTH32FLOAT_STENCIL8 | Features::TEXTURE_FORMAT_16BIT_NORM,
+    );
+    let format_ok = if adapter_specific {
+        guaranteed.allowed_usages.contains(TextureUsages::RENDER_ATTACHMENT)
+    } else {
+        guaranteed.flags.contains(TextureFormatFeatureFlags::MULTISAMPLE_X4)
+    };
+    if !format_ok {
+        return Err(VulkanError::InvalidArgument("texture format does not support multisampling"));
+    }
+    if adapter_specific
+        && !framebuffer_sample_counts_for_format(desc.format, limits).contains(sample)
+    {
+        return Err(VulkanError::Unsupported(UNSUPPORTED_SAMPLE_COUNT_ERR));
+    }
+    match query_image_props() {
+        Some(props) => {
+            if !props.sample_counts.contains(sample) {
+                return Err(VulkanError::Unsupported(UNSUPPORTED_SAMPLE_COUNT_ERR));
+            }
+            if desc.size.depth_or_array_layers > props.max_array_layers {
+                return Err(VulkanError::Unsupported(
+                    "device does not support requested array layer count for multisampled texture",
+                ));
+            }
+        }
+        None if adapter_specific => {
+            return Err(VulkanError::Unsupported(UNSUPPORTED_SAMPLE_COUNT_ERR));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+/// Validates `desc.sample_count` and multisampled texture constraints for `shared`.
+pub(crate) fn validate_sample_count(
+    shared: &VulkanDeviceShared,
+    desc: &TextureDescriptor<Label<'_>, &[TextureFormat]>,
+) -> Result<(), VulkanError> {
+    validate_sample_count_with(shared.features, shared.pipeline_limits, desc, || {
+        query_image_format_properties(
+            &shared.instance,
+            shared.physical_device,
+            desc.format,
+            desc.dimension,
+            desc.usage,
+        )
+    })
+}
+
+/// Validates `view_dim` for a multisampled texture, allowing `D2Array` only when
+/// `Features::MULTISAMPLE_ARRAY` is enabled.
+pub(crate) fn validate_multisampled_view_dim(
+    sample_count: u32,
+    view_dim: TextureViewDimension,
+    features: Features,
+) -> Result<(), VulkanError> {
+    if sample_count <= 1 || view_dim == TextureViewDimension::D2 {
+        return Ok(());
+    }
+    let allow_array = features.contains(Features::MULTISAMPLE_ARRAY);
+    if allow_array && view_dim == TextureViewDimension::D2Array {
+        return Ok(());
+    }
+    Err(VulkanError::InvalidArgument(if allow_array {
+        "multisampled texture view must have dimension D2 or D2Array"
+    } else {
+        "multisampled texture view must have dimension D2"
+    }))
 }

@@ -340,7 +340,7 @@ fn installed_families_round_trip_through_text_system_set_families() {
     assert!(mono_layout.full_width() > 0.0);
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_extracts_names_weights_and_monospace_from_collection_paths() {
     let mut collection = Collection::new();

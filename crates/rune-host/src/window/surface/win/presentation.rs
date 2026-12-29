@@ -166,7 +166,9 @@ impl Win {
             // keep presuming shown until AppKit reports occlusion or `REVEAL_PRIME_LIMIT` expires.
             self.native.prime.arm_window(crate::time::now());
             if !focus {
-                if !crate::platform::macos::transient::show_attached_without_focus(&self.window, &self.native.transient_parent) {
+                if !crate::platform::macos::transient::show_attached_without_focus(&self.window, &self.native.transient_parent)
+                    && !crate::platform::macos::handover::apply_incoming_placement(&self.window)
+                {
                     crate::platform::macos::show_without_focus(&self.window);
                 }
                 return;
@@ -179,12 +181,18 @@ impl Win {
             self.presented = None;
             self.reset_cpu_pacing();
             let until = crate::time::now() + READY_FALLBACK;
-            if self.is_full_screen() {
+            let handover_win = crate::platform::win32::handover::is_incoming_window(&self.window);
+            if self.is_full_screen() && !handover_win {
                 self.native.cloak.hold_fullscreen(&self.window, until, false);
+            } else if handover_win {
+                self.native.cloak.hold_without_transitions(&self.window, until, false);
             } else {
                 self.native.cloak.hold(&self.window, until, false);
             }
             self.request_redraw();
+            if crate::platform::win32::handover::show_incoming_underneath(&self.window) {
+                return;
+            }
         }
         self.window.set_visible(true);
         #[cfg(target_os = "macos")]

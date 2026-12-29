@@ -489,7 +489,7 @@ fn preloaded_covers_chars(entries: &[crate::fonts::system_fonts::async_load::Pre
     })
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn linux_prewarm_cached_hit_cjk_registration_invalidates_earlier_notdef_layout() {
     if !crate::fonts::system_fonts::system_fonts_enabled() {

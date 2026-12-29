@@ -418,7 +418,7 @@ fn mmap_enforces_size_cap_and_rejects_mutable_temp_paths_from_os_mmap() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_ffi_masks_fc_index_low_16_bits_and_has_all_161_sorted_script_samples() {
     use crate::fonts::system_fonts::fontconfig_ffi::{SCRIPT_SAMPLES, fc_face_index, script_sample};
@@ -439,7 +439,7 @@ fn fontconfig_ffi_masks_fc_index_low_16_bits_and_has_all_161_sorted_script_sampl
     assert!(script_sample(Script::from_bytes(*b"Zanb")).is_some());
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_ffi_arab_hebr_samples_and_otlayout_candidate_selection() {
     use crate::fonts::system_fonts::fontconfig_ffi::{

@@ -137,25 +137,23 @@ pub mod message_dialog;
 pub(crate) use rune_shell::message_dialog;
 pub mod mic_permission;
 #[cfg(feature = "full-runtime")]
-#[cfg(any(feature = "devtools", test))]
+#[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub mod motion_gate;
 #[cfg(feature = "full-runtime")]
-#[cfg(not(any(feature = "devtools", test)))]
+#[cfg(not(any(feature = "devtools", all(test, not(target_arch = "wasm32")))))]
 #[doc(hidden)]
-#[allow(unused_imports)]
-pub use rune_devtools::motion_gate;
+pub mod motion_gate {
+    #[doc(hidden)]
+    pub use rune_el::runtime_pods::motion_gate::VerticalThumbMetrics;
+}
 #[cfg(feature = "full-runtime")]
 pub mod native_view;
 #[cfg(feature = "full-runtime")]
 pub mod network_info;
 pub mod permission;
 #[cfg(feature = "full-runtime")]
-#[cfg(any(feature = "devtools", test))]
+#[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub mod playground;
-#[cfg(feature = "full-runtime")]
-#[cfg(not(any(feature = "devtools", test)))]
-#[allow(unused_imports)]
-pub(crate) use rune_devtools::playground;
 #[cfg(feature = "full-runtime")]
 #[cfg(feature = "desktop-shell")]
 pub mod popup;
@@ -181,12 +179,8 @@ pub(crate) use rune_shell::print;
 #[cfg(feature = "full-runtime")]
 pub mod render;
 #[cfg(feature = "full-runtime")]
-#[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), test))]
+#[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub mod rewind;
-#[cfg(feature = "full-runtime")]
-#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
-#[allow(unused_imports)]
-pub(crate) use rune_devtools::rewind;
 #[cfg(feature = "full-runtime")]
 pub mod runtime;
 #[cfg(feature = "full-runtime")]
@@ -264,6 +258,7 @@ pub(crate) use runtime::{
     SceneSetup, with_scene_clock, with_scene_setup, with_scene_setup_windows,
 };
 #[cfg(feature = "full-runtime")]
+#[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub(crate) use tooling::virtual_desktop as desktop;
 #[cfg(feature = "full-runtime")]
 #[cfg(not(target_arch = "wasm32"))]
@@ -288,11 +283,11 @@ pub use app::{
     CrashFrame, CrashKind, CrashReport, FnFrameSink, FocusExit, FrameSink, GpuFallback,
     GpuFallbackStage, GpuFrameRequest, GpuFrameSink, IoAction, IoControl, IoInterest, IoReadiness,
     IoSourceError, IoSourceHandle, IslandHandle, IslandMemory,
-    IslandMemorySharing, MAX_CRASH_REPORTS, MAX_SAVED_STATE_BYTES, NativeIoSource,
+    IslandMemorySharing, LaunchReason, MAX_CRASH_REPORTS, MAX_SAVED_STATE_BYTES, NativeIoSource,
     QuitKeyEvent, QuitKeyResponse, QuitResponse, RELAUNCH_DROPS, RemoteNotificationCompletion, RemoteNotificationFetchResult,
     RuntimeMemory, SavedState, SavedStateRuntime, ServiceInput, SharedIslandMemory,
     SurfaceConfigSummary, WebIsland, capture_color_info, extra_args, frame_sink_fn,
-    io_sources_supported, is_headless,
+    io_sources_supported, is_headless, launch_reason, launched_at_login,
     run, run_windows, run_windows_with, run_windows_with_args, run_windows_with_cpu_first,
     run_with, set_app_id, take_crash_reports, take_crash_reports_in, try_run_windows_with,
     try_run_windows_with_args,
@@ -772,17 +767,13 @@ pub mod web {
 #[cfg(target_os = "windows")]
 pub use platform::win32::raise_threads;
 #[cfg(feature = "full-runtime")]
-#[cfg(any(feature = "devtools", test))]
+#[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
 pub use playground::{Play, Playground, Stage, Step, Story};
 #[cfg(feature = "full-runtime")]
-#[cfg(not(any(feature = "devtools", all(debug_assertions, feature = "json"), test)))]
-#[allow(unused_imports)]
-pub(crate) use rune_devtools::playground::Playground;
-#[cfg(feature = "full-runtime")]
-#[cfg(all(debug_assertions, feature = "json", not(any(feature = "devtools", test))))]
+#[cfg(all(debug_assertions, feature = "json", not(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))))]
 #[doc(hidden)]
 #[allow(unused_imports)]
-pub use rune_devtools::playground::Playground;
+pub use app::tooling_hooks::ErasedPlayground as Playground;
 #[cfg(feature = "full-runtime")]
 #[cfg(feature = "desktop-shell")]
 pub use popup::{
@@ -909,13 +900,14 @@ pub use rune_media_av::{
     AudioInputFeeder, AudioInputState, AudioInputStream, AudioLoopBounds, AudioMixerOutput,
     AudioOutput, AudioOutputDevice, AudioOutputError, AudioOutputSpec, AudioOutputState,
     AudioPosition, AudioPushError, AudioRenderCallback,
-    AudioRenderInfo, AudioTrim, BarrierFailure, BarrierStatus, BeatMarker, ByteStream,
-    CallbackPcmSource, Camera, CameraConfig, CameraDevice, CameraError, CameraPosition, ClockError, ClockMode,
-    DEFAULT_FALLBACK_GOP_WINDOW, DEFAULT_THUMBNAIL_MAX_SIDE, DecodePriority, DecodeTicket,
-    DecodedThumbnail, FakeAudioDevices, FakeAudioDevicesGuard, FakeCamera, FakeCameraGuard,
+    AudioRenderInfo, AudioStreamInfo, AudioTrackInfo, AudioTrim, BarrierFailure, BarrierStatus, BeatMarker, ByteStream,
+    CallbackPcmSource, Camera, CameraConfig, CameraDevice, CameraError, CameraPosition, Chapter, ClockError, ClockMode,
+    ColorPrimaries, ColorRange, ColorTransfer, ContentLightLevel,
+    DEFAULT_FALLBACK_GOP_WINDOW, DEFAULT_THUMBNAIL_MAX_SIDE, DecodePath, DecodePriority, DecodeTicket,
+    DecodedThumbnail, DolbyVisionInfo, FakeAudioDevices, FakeAudioDevicesGuard, FakeCamera, FakeCameraGuard,
     FakeMicrophone, FakeScreenCapture, FakeScreenCaptureGuard, FakeVoice, FrameBarrier, FrameBudget, FrameClock, FrameKey, FrameRequest,
     FrameRingCache, GopBatch, GopBatchPlan, GopDecodeRequest, GopDecoderFactory, GopDecoderSession,
-    GopIndex, GopRange, KeyframeEntry, Level, MAX_THUMBNAIL_DIMENSION, MediaAction, MediaArtwork,
+    GopIndex, GopRange, HdrMetadata, KeyframeEntry, Level, LiveSegmentFormat, LiveSegmentWriter, LiveStreamError, LiveStreamWriter, MAX_THUMBNAIL_DIMENSION, MasteringDisplayInfo, MatrixCoefficients, MediaAction, MediaArtwork,
     MediaCommand, MediaCustomAction, MediaInfo, MediaPermission, MediaPlayback, MediaPlaybackState, MediaRepeatMode, MediaRequest,
     MediaSession, MediaSessionConfig, MediaSessionError, MediaSource, MediaStream, MicPermission,
     MixerConfig, MixerError, MixerEvent, MixerEventKind, MultiTrackMixer, NeighborWindow,
@@ -926,13 +918,15 @@ pub use rune_media_av::{
     ScreenTarget, ScrubDirection, ScrubError,
     SeekReceipt, ShuttleConfig, ShuttleEffect, ShuttleEffects, ShuttleEvent, ShuttleRate,
     ShuttleState, ShuttleTransport, SoloMode, StreamingPcmRing, StripBatchStats, StripCancelToken,
-    StripSampleCallback, StripSampleEvent, StripScopeId, Thumbnail, ThumbnailAssetId,
+    StripSampleCallback, StripSampleEvent, StripScopeId, SubtitleAlign, SubtitleBorderStyle,
+    SubtitleCue, SubtitleFade, SubtitleMargins, SubtitlePosition, SubtitleRun, SubtitleStyle,
+    Thumbnail, ThumbnailAssetId,
     ThumbnailCacheBudget, ThumbnailCacheInsert, ThumbnailCacheKey, ThumbnailCacheStats,
     ThumbnailLayout, ThumbnailPoolConfig, ThumbnailPoolStats, ThumbnailPrecision, ThumbnailQuality,
     ThumbnailRequest, ThumbnailSample, ThumbnailSizeMode, ThumbnailSizeSpec, ThumbnailSlotState,
     ThumbnailStripCache, ThumbnailStripError, ThumbnailStripHandle, ThumbnailStripPool,
     ThumbnailStripRequest, Thumbnails, TimelineClip, TimestampTarget, TokenResolution, TrackConfig,
-    TrackHandle, TrackId as AudioTrackId, TrackRole, Video, Voice, VoiceError, VoiceEvent,
+    TrackHandle, TrackId as AudioTrackId, TrackRole, TrackSource, Video, VideoColorInfo, VideoStreamInfo, Voice, VoiceError, VoiceEvent,
     VoiceMic, VoicePushError, VoiceSpeaker, VoiceSpec, VoiceState, WarmupPlan, WaveformBin,
     WaveformBuilder, WaveformConfig, WaveformError, WaveformJob, WaveformLevel, WaveformMipmap,
     WaveformProgress, WaveformState, WindowStreamConfig, list_audio_input_devices,
@@ -1217,6 +1211,7 @@ fn init_rune_el_hooks_cold() {
             let _ = (at, wait);
         },
     });
+    #[cfg(any(feature = "devtools", all(test, not(target_arch = "wasm32"))))]
     rune_el::hooks::register_perf_warn(rune_el::hooks::PerfWarnHooks {
         live_text_ignored: |site, reason| { #[cfg(debug_assertions)] runtime::tooling_hooks::live_text_ignored(site, reason); #[cfg(not(debug_assertions))] let _ = (site, reason); },
         text_wrap_ignored: |method, site| { #[cfg(debug_assertions)] tooling::perf_warn::text_wrap_ignored(method, site); #[cfg(not(debug_assertions))] let _ = (method, site); },

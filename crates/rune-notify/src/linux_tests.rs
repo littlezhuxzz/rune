@@ -567,7 +567,7 @@ fn permission_change_delivery_catches_panics_and_reports_updates() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn linux_dbus_hints_errors_and_portal_vardict_behave_as_expected() {
     use crate::linux::{classify_dbus_error, fdo_hints, portal_activation_token, portal_notification};
@@ -735,7 +735,7 @@ fn fdo_expire_timeout_clamps_and_defaults_to_server_policy() {
     assert_eq!(fdo_expire_timeout(Some(Duration::MAX)), i32::MAX);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn linux_dbus_hints_and_portal_vardict_include_urgency_and_group() {
     use crate::linux::{fdo_hints, portal_notification};
@@ -771,7 +771,7 @@ fn linux_dbus_hints_and_portal_vardict_include_urgency_and_group() {
     assert_eq!(v2.get("category").and_then(Value::as_str), Some("ci.builds"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn fdo_hints_attaches_image_data_for_rgba_and_image_path_for_encoded() {
     use crate::NotificationImage;
@@ -798,7 +798,7 @@ fn fdo_hints_attaches_image_data_for_rgba_and_image_path_for_encoded() {
     std::fs::remove_file(path).ok();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn initial_auto_activation_owner_change_does_not_wipe_shown_notifications() {
     use crate::linux::session::should_apply_owner_change;

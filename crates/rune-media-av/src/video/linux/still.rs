@@ -63,6 +63,9 @@ impl StillDecoder {
         headers: &[(String, String)],
         kind: Kind,
     ) -> Result<(Option<Self>, Meta), String> {
+        if source.is_live() {
+            return Err("live media streams cannot be decoded as headless stills".into());
+        }
         let api = gst_api()?;
         let resolved = resolve_source_for_open(source, headers)?;
         let local_seekable = is_local_seekable_source(&resolved);
@@ -89,7 +92,7 @@ impl StillDecoder {
                 pipe.bus().timed_pop(POLL_NS).map(|ev| match ev {
                     BusEvent::AsyncDone => StillPrerollEvent::AsyncDone,
                     BusEvent::Error { message, .. } => StillPrerollEvent::Error(message),
-                    BusEvent::StreamCollection { has_audio } => {
+                    BusEvent::StreamCollection { has_audio, .. } => {
                         StillPrerollEvent::StreamCollection { has_audio }
                     }
                     _ => StillPrerollEvent::Other,

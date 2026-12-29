@@ -120,6 +120,10 @@ pub mod vulkan;
 #[cfg(all(test, not(any(target_os = "linux", target_os = "android"))))]
 #[path = "vulkan/buffer_hazard.rs"]
 mod vulkan_buffer_hazard;
+#[cfg(test)]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[path = "vulkan/surface_cache.rs"]
+mod vulkan_surface_cache;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[doc(hidden)]
 pub use crate::vulkan::vk_ffi as vk;
@@ -170,7 +174,8 @@ pub use vulkan::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, T
 pub use vulkan::exports::*;
 #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "test-gpu-noop"))]
 pub use vulkan::exports::{
-    ExternalBarrierOp, ExternalQueueFamily, VkExternalSignal, VkExternalWait, VkSubmitError,
+    ExternalBarrierOp, ExternalQueueFamily, VkCreateInstanceError, VkExternalSignal, VkExternalWait,
+    VkFragmentDensityMap, VkFragmentDensityMapDesc, VkSubmitError, VkYcbcrConversionDesc, VkYcbcrSampler,
 };
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use webgpu::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};

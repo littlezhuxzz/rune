@@ -41,10 +41,29 @@ pub enum RestartStyle {
     /// the replacement draws its first frame underneath at the same placement, then hand over
     /// activation and quit.
     ///
-    /// Supported on macOS when a single visible, non-fullscreen, non-minimized window is open.
-    /// Falls back automatically to [`Self::Standard`] on other platforms or when zero, multiple,
-    /// fullscreen, or minimized windows are open.
+    /// Supported on macOS and on Windows (when installed in the opt-in per-version layout,
+    /// `rune_update::windows::versioned`) when a single visible, non-fullscreen, non-minimized
+    /// window is open. Falls back automatically to [`Self::Standard`] on other platforms, on flat
+    /// Windows installs, or when zero, multiple, fullscreen, or minimized windows are open.
     Handover,
+}
+
+/// What [`RestartStyle::Handover`] does on macOS when the single eligible window is on an
+/// inactive Space (`NSWindow.isOnActiveSpace == false`).
+///
+/// Public AppKit has no API to open a new process's window on a specific inactive Space; ordering
+/// a replacement window in while another Space is active places it on the active Space (even under
+/// a standard restart).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandoverSpacePolicy {
+    /// Defer the handover (before calling `on_handover_save`, `on_before_handoff`, freezing input,
+    /// or swapping the bundle) until the outgoing window's Space becomes active, woken by
+    /// `NSWorkspaceActiveSpaceDidChangeNotification` with zero polling (default).
+    #[default]
+    WaitForActiveSpace,
+    /// Proceed immediately even when the outgoing window is on an inactive Space, which causes
+    /// AppKit to place the replacement window on the currently active Space.
+    Immediate,
 }
 
 /// Complete configuration for an application's self-updater instance.
@@ -82,10 +101,19 @@ pub struct UpdaterConfig {
     pub initial_delay: Duration,
     /// Interval between scheduled background checks.
     pub check_interval: Duration,
+    /// Optional interval between scheduled background refresh checks while an update is already
+    /// `Ready` (or `DownloadRequired`). When `None`, uses the channel default from
+    /// `schedule::ready_refresh_interval` (6 hours on `dev`, 1 hour on other channels).
+    pub ready_refresh_interval: Option<Duration>,
     /// Whether periodic background checks are enabled.
     pub auto_check: bool,
     /// Whether to trigger installation automatically once an update enters `Ready`.
     pub auto_install_on_ready: bool,
+    /// Optional quiet period after an update lands. While active, background checks, downloads,
+    /// and install-on-quit continue, `auto_install_on_ready` waits until the deadline, and
+    /// `Snapshot::quiet_until` exposes the deadline. A manual check ends it; a first install does
+    /// not start one (defaults to `None`).
+    pub quiet_after_update: Option<Duration>,
     /// Whether quitting while a verified update is staged installs it on the way out.
     pub install_on_quit: bool,
     /// Optional explicit directory for staging updates and writing apply receipts/logs.
@@ -117,6 +145,9 @@ pub struct UpdaterConfig {
     /// Optional timeout waiting for a [`RestartStyle::Handover`] replacement to enter `main` and
     /// draw its first frame (defaults to [`DEFAULT_HANDOVER_TIMEOUT`]).
     pub handover_timeout: Option<Duration>,
+    /// Policy for [`RestartStyle::Handover`] when the outgoing macOS window is on an inactive
+    /// Space (defaults to [`HandoverSpacePolicy::WaitForActiveSpace`]).
+    pub handover_space_policy: HandoverSpacePolicy,
     /// Cryptographic and OS code-signing trust policy.
     pub trust: TrustPolicy,
 }
@@ -146,8 +177,10 @@ impl UpdaterConfig {
             prewarm: true,
             initial_delay: DEFAULT_INITIAL_DELAY,
             check_interval: DEFAULT_CHECK_INTERVAL,
+            ready_refresh_interval: None,
             auto_check: true,
             auto_install_on_ready: false,
+            quiet_after_update: None,
             install_on_quit: false,
             updates_dir: None,
             user_agent: None,
@@ -158,6 +191,7 @@ impl UpdaterConfig {
             resume_downloads: false,
             restart_style: RestartStyle::Standard,
             handover_timeout: None,
+            handover_space_policy: HandoverSpacePolicy::WaitForActiveSpace,
             trust: TrustPolicy::default(),
         }
     }
@@ -225,6 +259,24 @@ impl UpdaterConfig {
         self
     }
 
+    /// Sets how often scheduled background checks refresh the feed while an update is already
+    /// `Ready` (or `DownloadRequired`), overriding the per-channel default.
+    ///
+    /// Checks remain scheduled (non-manual) and keep respecting focus-deferral rules; the staged
+    /// update stays ready until a newer release finishes staging.
+    pub fn with_ready_refresh_interval(mut self, interval: Duration) -> Self {
+        self.ready_refresh_interval = Some(interval);
+        self
+    }
+
+    /// Sets an optional quiet period after an update lands during which `auto_install_on_ready`
+    /// waits and `Snapshot::quiet_until` reports the deadline. Passing `Duration::ZERO` disables
+    /// the quiet period.
+    pub fn with_quiet_after_update(mut self, duration: Duration) -> Self {
+        self.quiet_after_update = Some(duration);
+        self
+    }
+
     /// Sets how often to re-check the feed during an active download so a verified newer release
     /// cancels and supersedes the in-flight download.
     pub fn with_download_recheck_interval(mut self, interval: Duration) -> Self {
@@ -246,6 +298,11 @@ impl UpdaterConfig {
 
     pub fn with_handover_timeout(mut self, timeout: Duration) -> Self {
         self.handover_timeout = Some(timeout);
+        self
+    }
+
+    pub fn with_handover_space_policy(mut self, policy: HandoverSpacePolicy) -> Self {
+        self.handover_space_policy = policy;
         self
     }
 
@@ -320,6 +377,11 @@ impl UpdaterConfig {
         if self.download_idle_timeout == Some(Duration::ZERO) {
             return Err(UpdateError::format(
                 "UpdaterConfig.download_idle_timeout must be non-zero",
+            ));
+        }
+        if self.ready_refresh_interval == Some(Duration::ZERO) {
+            return Err(UpdateError::format(
+                "UpdaterConfig.ready_refresh_interval must be non-zero",
             ));
         }
         if self.download_recheck_interval == Some(Duration::ZERO) {

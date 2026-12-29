@@ -68,6 +68,7 @@ pub(super) struct WorkerRun {
     pub(super) paused_since: Option<Instant>,
     pub(super) has_audio: bool,
     pub(super) stream_has_audio: Option<bool>,
+    pub(super) audio_tracks: super::preroll::WorkerAudioTracks,
     video_caps: Option<NegotiatedCaps>,
     pub(super) dmabuf_disabled: bool,
     pub(super) awaiting_cpu_replacement: bool,
@@ -75,12 +76,13 @@ pub(super) struct WorkerRun {
     pub(super) local_file: bool,
     pub(super) stall: StallWatch,
     pub(super) preroll: Option<PrerollWatch>,
+    pub(super) audio: Option<super::paired::ResolvedAudio>,
     pub(super) fatal: bool,
 }
 
 impl WorkerRun {
     fn build_meta(&self, pipe: &GstPipeline) -> Meta {
-        let duration = normalize_duration_ns(pipe.playbin().query_duration_ns());
+        let duration = normalize_duration_ns(pipe.query_duration_ns());
         let sound = !self.video_only && pipe.detect_has_audio(self.kind, self.stream_has_audio);
         match self.kind {
             Kind::Video => {
@@ -137,7 +139,8 @@ impl WorkerRun {
                 wake_owner(weak, self.kind);
             }
             BusEvent::Buffering { percent } => self.on_buffering_message(percent, ch, weak),
-            BusEvent::StreamCollection { has_audio } => {
+            BusEvent::StreamCollection { has_audio, streams } => {
+                self.on_stream_collection(streams, pipe, ch, weak);
                 if let Some(watch) = &mut self.preroll {
                     watch.note_bus_activity(rune_core::time::now());
                 }
@@ -305,6 +308,7 @@ impl WorkerRun {
                 }
             }
         }
+        self.publish_legacy_audio_tracks(pipe, ch, weak);
         super::preroll::notify_buffering(weak, ch);
         wake_owner(weak, self.kind);
     }
@@ -314,9 +318,7 @@ impl WorkerRun {
 pub(super) fn run_worker(
     ch: Arc<WorkerChannel>,
     weak: Weak<Shared>,
-    source: MediaSource,
-    headers: Vec<(String, String)>,
-    kind: Kind,
+    source: MediaSource, headers: Vec<(String, String)>, audio: Option<crate::video::TrackSource>, kind: Kind,
     video_only: bool,
     init_muted: bool, init_volume: f32, init_output_device: Option<String>,
 ) {
@@ -327,7 +329,12 @@ pub(super) fn run_worker(
             return;
         }
     };
-    let local_seekable = is_local_seekable_source(&resolved);
+    let resolved_audio = match super::paired::resolve_audio(audio.as_ref()) {
+        Ok(a) => a,
+        Err(err) => { fail_worker(&ch, &weak, kind, err); return; }
+    };
+    let local_seekable = is_local_seekable_source(&resolved) && resolved_audio.as_ref().is_none_or(|(a, _)| is_local_seekable_source(a));
+    let is_live_stream = source.is_live();
     let api = match gst_api() {
         Ok(api) => api,
         Err(err) => {
@@ -335,9 +342,9 @@ pub(super) fn run_worker(
             return;
         }
     };
-    let mut pipe = match GstPipeline::start_live(
-        api, &resolved, &headers, kind, video_only, init_muted, init_volume, true,
-        init_output_device.as_deref(), PlaybinChoice::Default,
+    let mut pipe = match super::paired::start_live_or_paired(
+        api, &resolved, &headers, resolved_audio.as_ref(), kind, video_only, init_muted,
+        init_volume, true, init_output_device.as_deref(), PlaybinChoice::Default,
     ) {
         Ok(pipe) => Some(pipe),
         Err(err) => {
@@ -346,6 +353,8 @@ pub(super) fn run_worker(
         }
     };
 
+    crate::video::chapters::publish_source(&weak, &source);
+    crate::video::stream_info::publish_source(&weak, &source);
     let mut run = WorkerRun {
         kind,
         video_only,
@@ -365,6 +374,7 @@ pub(super) fn run_worker(
         paused_since: None,
         has_audio: !video_only,
         stream_has_audio: None,
+        audio_tracks: Default::default(),
         video_caps: None,
         dmabuf_disabled: pipe.as_ref().is_some_and(|p| p.dmabuf_disabled),
         awaiting_cpu_replacement: false,
@@ -379,6 +389,7 @@ pub(super) fn run_worker(
                 pipe.as_ref().is_some_and(|p| p.used_playbin3),
             ),
         )),
+        audio: resolved_audio,
         fatal: false,
     };
 
@@ -497,7 +508,7 @@ pub(super) fn run_worker(
             has_audio: run.has_audio,
             is_parked: pipe.is_none(),
             applied_playing: run.applied_playing,
-            paused_since: run.paused_since,
+            paused_since: (!is_live_stream).then_some(run.paused_since).flatten(),
             last_pulled_at,
             now,
         });
@@ -597,6 +608,7 @@ pub(super) fn run_worker(
             WorkerDrive::WaitBeforePark { remaining, undrawn } => {
                 if let Some(p) = &pipe {
                     run.sync_audio_props(p, want_muted, want_volume);
+                    run.sync_audio_track(p, &ch, &weak);
                 }
                 run.applied_gen = cmd_gen;
                 if run.paused_since.is_none() {
@@ -631,6 +643,7 @@ pub(super) fn run_worker(
             || (want_playing && !run.applied_playing)
         {
             run.sync_audio_props(p, want_muted, want_volume);
+            run.sync_audio_track(p, &ch, &weak);
             run.applied_gen = cmd_gen;
             if let Some(seek) = pending_seek {
                 let _ok = run.execute_seek(p, &ch, seek, want_playing, true);

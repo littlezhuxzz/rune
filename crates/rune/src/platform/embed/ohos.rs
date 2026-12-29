@@ -288,6 +288,7 @@ unsafe fn create_ohos_surface(
 /// As [`create_ohos_surface`].
 unsafe fn ohos_gpu_and_surface(
     native_window: *mut c_void,
+    features: rune_gpu::Features,
 ) -> Result<(Arc<Gpu>, rune_gpu::Surface<'static>), String> {
     let (display, window) = ohos_raw_handles(native_window)?;
     super::desktop::validate_desktop_handles(display, window)?;
@@ -298,12 +299,15 @@ unsafe fn ohos_gpu_and_surface(
             // SAFETY: caller guarantees `native_window` outlives the surface.
             unsafe { create_ohos_surface(&gpu.instance, native_window) }
         },
-        |gpu, surface| gpu.adapter.is_surface_supported(surface),
+        |gpu, surface| {
+            gpu.adapter.is_surface_supported(surface)
+                && crate::render::translucency::serves_features(gpu, features)
+        },
         || {
             let instance = Gpu::instance();
             // SAFETY: caller guarantees `native_window` outlives the surface.
             let surface = unsafe { create_ohos_surface(&instance, native_window) }?;
-            let gpu = Arc::new(Gpu::try_new(instance, Some(&surface))?);
+            let gpu = Arc::new(Gpu::try_with_features(instance, Some(&surface), features)?);
             Ok((gpu, surface))
         },
     )
@@ -366,7 +370,7 @@ impl OhosLayerHost {
         }
         // SAFETY: caller upholds `native_window` lifetime and thread contract.
         // These two steps borrow only `Copy` fields of `spec`, so on failure `spec` is returned intact.
-        let (gpu, surface) = match unsafe { ohos_gpu_and_surface(native_window) } {
+        let (gpu, surface) = match unsafe { ohos_gpu_and_surface(native_window, spec.compositor_features) } {
             Ok(pair) => pair,
             Err(err) => return Err((spec, err)),
         };
@@ -380,6 +384,7 @@ impl OhosLayerHost {
             spec.wide_color_depth,
             transparent,
             spec.frame_latency,
+            spec.compositor_features,
         ) {
             Ok(built) => built,
             Err(err) => return Err((spec, String::from(err))),
@@ -392,6 +397,7 @@ impl OhosLayerHost {
             wide_color_blend,
             wide_color_depth,
             frame_latency,
+            compositor_features,
             runtime,
         } = spec;
         let mut rt = runtime;
@@ -399,13 +405,13 @@ impl OhosLayerHost {
         let eff_dark = color_scheme.effective_dark(crate::ColorScheme::System, dark);
         if let Err(err) = rt.start_runtime(size, Env::new(eff_dark, eff_scale), wake.clone()) {
             return Err((
-                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, runtime: rt },
+                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, compositor_features, runtime: rt },
                 err,
             ));
         }
         let Some(core_rt) = rt.core_mut() else {
             return Err((
-                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, runtime: rt },
+                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, compositor_features, runtime: rt },
                 "OHOS runtime failed to start".to_owned(),
             ));
         };
@@ -464,6 +470,7 @@ impl OhosLayerHost {
             wide_color_blend,
             wide_color_depth,
             frame_latency,
+            compositor_features,
             runtime,
         } = spec;
         let mut rt = runtime;
@@ -471,13 +478,13 @@ impl OhosLayerHost {
         let eff_dark = color_scheme.effective_dark(crate::ColorScheme::System, dark);
         if let Err(err) = rt.start_runtime(size, Env::new(eff_dark, eff_scale), wake.clone()) {
             return Err((
-                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, runtime: rt },
+                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, compositor_features, runtime: rt },
                 err,
             ));
         }
         let Some(core_rt) = rt.core_mut() else {
             return Err((
-                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, runtime: rt },
+                ErasedOhosSpec { key, color_scheme, transparent, wide_color, wide_color_blend, wide_color_depth, frame_latency, compositor_features, runtime: rt },
                 "OHOS runtime failed to start".to_owned(),
             ));
         };
@@ -584,7 +591,8 @@ impl OhosLayerHost {
         }
         // `ohos_gpu_and_surface` passes `gpu.is_lost()` to `acquire_or_create_gpu`, evicting the
         // lost device from `OHOS_SHARED_GPU` and building a fresh `Gpu` and surface.
-        let (gpu, surface) = unsafe { ohos_gpu_and_surface(native_window) }?;
+        let features = self.core.as_ref().map_or(rune_gpu::Features::empty(), |c| c.requested_features);
+        let (gpu, surface) = unsafe { ohos_gpu_and_surface(native_window, features) }?;
         if gpu.is_lost() {
             return Err("recreated OHOS GPU device is already lost".to_owned());
         }
@@ -601,6 +609,7 @@ impl OhosLayerHost {
             old_core.wide_color_depth,
             old_core.transparent,
             old_core.frame_latency,
+            features,
         )
         .map_err(String::from)?;
         self.rt.release_compositor_gpu();

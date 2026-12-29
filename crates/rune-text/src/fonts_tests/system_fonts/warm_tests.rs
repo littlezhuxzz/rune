@@ -226,7 +226,7 @@ fn canonical_script_cache_key_groups_zh_variants_and_preserves_distinct_cjk_loca
     );
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_empty_queries_do_not_initialize_or_fail() {
     assert!(crate::fonts::system_fonts::fontconfig::family_files(&[]).is_empty());
@@ -234,7 +234,7 @@ fn fontconfig_empty_queries_do_not_initialize_or_fail() {
     assert!(crate::fonts::system_fonts::fontconfig::fallback_family_files(&['\u{2603}'], None).is_empty());
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_missing_char_fallback_shapes_without_notdef_when_installed() {
     if !crate::fonts::system_fonts::system_fonts_enabled() {
@@ -286,7 +286,7 @@ fn fontconfig_missing_char_fallback_shapes_without_notdef_when_installed() {
     }
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(target_env = "ohos")))]
 #[test]
 fn fontconfig_zh_hits_prewarmed_cjk_synchronously_without_async_dispatch() {
     if !crate::fonts::system_fonts::system_fonts_enabled() {
