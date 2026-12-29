@@ -145,11 +145,12 @@ pub mod motion_gate;
 #[allow(unused_imports)]
 pub use rune_devtools::motion_gate;
 #[cfg(feature = "full-runtime")]
-pub mod network_info;
 pub mod native_view;
 #[cfg(feature = "full-runtime")]
-#[cfg(any(feature = "devtools", test))]
+pub mod network_info;
 pub mod permission;
+#[cfg(feature = "full-runtime")]
+#[cfg(any(feature = "devtools", test))]
 pub mod playground;
 #[cfg(feature = "full-runtime")]
 #[cfg(not(any(feature = "devtools", test)))]
