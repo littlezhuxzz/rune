@@ -100,9 +100,15 @@ pub mod render {
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
     #[path = "spatial_tree_tests.rs"]
     mod spatial_tree_tests;
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot", feature = "virtual-list"))]
+    #[path = "spatial_nested_scroll_tests.rs"]
+    mod spatial_nested_scroll_tests;
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
     #[path = "spatial_live_rect_tests.rs"]
     mod spatial_live_rect_tests;
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
+    #[path = "spatial_keep_reuse_tests.rs"]
+    mod spatial_keep_reuse_tests;
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
     #[path = "spatial_offscreen_rounded_tests.rs"]
     mod spatial_offscreen_rounded_tests;
@@ -112,7 +118,7 @@ pub mod render {
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "cpu-boot"))]
     #[path = "spatial_fade_chain_tests.rs"]
     mod spatial_fade_chain_tests;
-    #[cfg(all(test, target_os = "windows", feature = "uber-shaders", feature = "layer-effects", feature = "icons", feature = "embedded-fonts"))]
+    #[cfg(all(test, target_os = "windows", feature = "dx12-backend", feature = "uber-shaders", feature = "layer-effects", feature = "icons", feature = "embedded-fonts"))]
     #[path = "warp_spatial_lcd_tests.rs"]
     mod warp_spatial_lcd_tests;
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "media"))]

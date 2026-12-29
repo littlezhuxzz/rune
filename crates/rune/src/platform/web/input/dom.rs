@@ -101,7 +101,7 @@ impl Running {
             layout_w: phys.width as f32 / scale, layout_h: phys.height as f32 / scale, large_h: h,
             visual: parsed.map(|v| v.band), embedded: self.input.embedded_viewport, hover_none: hover_none(), text_focused,
         });
-        let (moved, insets_moved) = (LARGE_VIEWPORT.replace(h) != h, INSETS.replace(insets) != insets);
+        let (moved, insets_moved) = if self.doc_scope.is_foreign() { (false, false) } else { (LARGE_VIEWPORT.replace(h) != h, INSETS.replace(insets) != insets) };
         if moved {
             self.resize_surface(window, phys, scale);
             self.app.rt_mut().invalidate();
@@ -113,7 +113,7 @@ impl Running {
             if pinch_resized {
                 self.frame_touch.mark_full();
                 self.app.rt_mut().invalidate();
-                if self.shared.is_visible() && !self.raf_wake.is_occluded() {
+                if self.is_doc_visible() && !self.raf_wake.is_occluded() {
                     self.frame_cap.arm_urgent();
                     self.resize_redraw.resized();
                 } else {
@@ -321,7 +321,7 @@ impl Running {
     }
 
     fn commit_dom_frame(&mut self, window: &Arc<Window>, activate: bool) {
-        self.app.frame(0.0);
+        self.commit_event_frame();
         self.commit_requests(window);
         self.sync_input(activate);
         self.sync_native_views();
@@ -451,7 +451,7 @@ impl Running {
                     return false;
                 }
                 self.frame_touch.mark_full();
-                self.app.frame(0.0);
+                self.commit_event_frame();
                 self.commit_requests(window);
                 if self.app.rt_mut().take_tab_exit().is_some() {
                     sync_tab_exit(&self.input.handle);
@@ -531,6 +531,7 @@ impl Running {
         if event["kind"].as_str() != Some("wheel_page") { self.frame_touch.mark_full(); }
         let (mut activate, mut a11y_press, mut flush_a11y, mut escape_blur) = (false, false, false, false);
         let is_key = event["kind"].as_str() == Some("key");
+        let is_nv_key = is_key && event["native_view"].as_bool() == Some(true);
         // What a person typed, scrolled, hovered, pasted or activated through the page's own
         // elements is live input too: stamp its arrival time (`Tx::input_time`) and `last_input`.
         let _input = event["kind"].as_str().is_some_and(crate::input::time::is_web_dom_input)
@@ -547,7 +548,7 @@ impl Running {
             Some("init") => {
                 let pointer_changed = self.apply_primary_pointer(event);
                 let viewport_changed = self.apply_viewport(event, window);
-                let init = self.app.apply_init(&self.shared, event, viewport_changed, pointer_changed);
+                let init = self.app.apply_init(&self.shared, self.doc_scope.visible.as_mut(), event, viewport_changed, pointer_changed);
                 let _ = self.frame_cap.set_focused(init.focus.focused);
                 self.on_window_focus_changed(init.focus.focused, crate::time::Instant::now());
                 self.finish_focus(init.focus, window);
@@ -578,6 +579,12 @@ impl Running {
             Some("languages") => if !pe::apply_languages(self.app.rt_mut(), event) { return false; },
             Some("clock_change") => if !self.app.apply_clock_change(event) { return false; },
             Some("hour_cycle") => if !pe::apply_hour_cycle(self.app.rt_mut(), event) { return false; },
+            Some("caret_blink") => {
+                let mut changed = pe::apply_caret_blink(self.app.rt_mut(), event);
+                let timing = self.app.rt().host.system_caret_blink;
+                self.in_canvas.manager.for_each_rt_mut(|c| changed |= c.set_system_caret_blink(timing));
+                if !changed { return false; }
+            }
             // The primary pointer can or can't hover (a mouse or a touch screen), read by views
             // through `Cx::hover_none`.
             Some("primary_pointer") => if !self.apply_primary_pointer(event) { return false; },
@@ -596,7 +603,7 @@ impl Running {
                 }
                 self.finish_focus(focus, window);
                 let covered = web_math::web_surface_covered(
-                    !self.shared.is_visible(),
+                    self.is_doc_hidden(),
                     self.suspended,
                     self.raf_wake.is_occluded(),
                 );
@@ -609,10 +616,10 @@ impl Running {
                     return false;
                 }
             }
-            Some("visibility") => match self.app.apply_visibility(&self.shared, event) {
+            Some("visibility") => match self.app.apply_visibility(&self.shared, self.doc_scope.visible.as_mut(), event) {
                 VisibilityAction::NoOp => return false,
                 VisibilityAction::Redraw => {
-                    let focused = event["focused"].as_bool().unwrap_or_else(Self::document_has_focus);
+                    let focused = event["focused"].as_bool().unwrap_or_else(|| self.document_has_focus());
                     self.on_window_focus_changed(focused, crate::time::Instant::now());
                     return true;
                 }
@@ -625,7 +632,7 @@ impl Running {
                         self.frame_touch.mark_full();
                     }
                     self.ensure_webgpu_surface_configured();
-                    let focused = event["focused"].as_bool().unwrap_or_else(Self::document_has_focus);
+                    let focused = event["focused"].as_bool().unwrap_or_else(|| self.document_has_focus());
                     self.on_window_focus_changed(focused, crate::time::Instant::now());
                     return true;
                 }
@@ -707,6 +714,7 @@ impl Running {
                     rt.take_tab_exit();
                 }
                 activate = self.app.web_key(event);
+                if is_nv_key && !activate { return false; }
             }
             Some("a11y_press" | "a11y_link" | "a11y_custom" | "a11y_value") => {
                 let _ = self.app.rt_mut().web_a11y_action(event);
@@ -755,13 +763,15 @@ impl Running {
             _ => {}
         }
         // Commit within the DOM event: clipboard, link and soft-keyboard APIs need activation.
-        self.app.frame(0.0);
+        self.commit_event_frame();
         if is_key {
             let rt = self.app.rt_mut();
-            sync_key(&self.input.handle, rt.take_key_consumed());
+            let consumed = rt.take_key_consumed();
+            sync_key(&self.input.handle, consumed);
             if rt.take_tab_exit().is_some() {
                 sync_tab_exit(&self.input.handle);
             }
+            if is_nv_key && !consumed { return false; }
         } else if escape_blur && web_math::focus_policy::has_rune_focus(self.app.rt()) {
             sync_key(&self.input.handle, true);
             activate = true;

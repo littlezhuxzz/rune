@@ -3,8 +3,11 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod a11y;
+pub(crate) mod activation;
 pub(crate) mod app;
+pub(crate) mod appearance_observer;
 pub(crate) mod cursor;
+pub(crate) mod drag;
 pub(crate) mod event_loop;
 pub(crate) mod fullscreen;
 pub(crate) mod gestures;
@@ -21,7 +24,10 @@ pub(crate) mod view;
 pub(crate) mod view_ime;
 pub(crate) mod window;
 pub(crate) mod window_delegate;
+pub(crate) mod work_interval;
 
+#[cfg(test)]
+mod activation_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
