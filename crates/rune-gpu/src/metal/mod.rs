@@ -9,6 +9,7 @@ mod builtin;
 #[cfg(test)]
 mod builtin_tests;
 mod cache;
+mod cache_temp;
 mod clear;
 mod compute;
 mod device;
@@ -24,6 +25,7 @@ mod pool;
 mod query;
 mod queue;
 mod resource;
+mod resource_check;
 mod shader;
 mod store;
 mod submit;

@@ -558,13 +558,34 @@ pub fn create_compact_wide_color_texture(
     let dev = as_metal_device(device)?;
     #[cfg(not(feature = "test-gpu-noop"))]
     {
-        let tex = resource::MetalTexture::new_compact(&dev.shared, desc, compact)?;
+        let tex = resource::MetalTexture::new_compact(&dev.shared, &dev.limits, desc, compact)?;
         Some(exports::Texture::new(tex))
     }
     #[cfg(feature = "test-gpu-noop")]
     {
         let _ = (dev, desc, compact);
         None
+    }
+}
+
+/// Acquires the next drawable from a native Metal `surface` without checking the hosting window's
+/// AppKit occlusion state or the [`set_surface_host_occluded`] override.
+///
+/// Use this to render a window's first frame before ordering it in, or to redraw a covered window
+/// after a resize so its updated frame is ready when uncovered. Still respects
+/// [`release_surface_drawables`] suppression, pending reconfiguration, and in-flight frame pacing.
+/// Under `test-gpu-noop`, delegates to [`crate::Surface::get_current_texture`].
+#[must_use]
+pub fn get_current_texture_ignoring_occlusion(
+    surface: &crate::Surface<'_>,
+) -> crate::CurrentSurfaceTexture {
+    #[cfg(not(feature = "test-gpu-noop"))]
+    {
+        surface.get_current_texture_ignoring_occlusion()
+    }
+    #[cfg(feature = "test-gpu-noop")]
+    {
+        surface.get_current_texture()
     }
 }
 

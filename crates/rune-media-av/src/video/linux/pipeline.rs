@@ -3,6 +3,7 @@
 //! Contains zero `unsafe` code: all FFI calls and GObject / `GstMiniObject` reference counts are
 //! managed by RAII wrappers in [`super::ffi`].
 
+mod preroll;
 mod worker;
 
 use super::super::phases::Item;
@@ -11,8 +12,10 @@ use super::abi::{GstApi, GstState, GstStateChange};
 use super::audio_sink::{normalize_gst_audio_device, select_gst_audio_sink_with};
 use super::caps::build_appsink_caps;
 use super::ffi::{BusEvent, GstBusRef, GstCapsRef, GstElementRef, GstSampleRef};
-use super::gpu::prefers_playbin;
-use super::lifecycle::{DmabufLifecycle, MediaStreamSlot};
+use super::lifecycle::{
+    BufferingInput, DmabufLifecycle, MediaStreamSlot, PlaybinChoice, PullWake, classify_buffering,
+    decide_pull_wake, is_local_file_media_source, should_use_playbin,
+};
 use crate::frame::plane_pool::PlaneBufferPool;
 use super::state::{
     DecodedFrame, FirstFrameLatch, ResolvedSource, playbin_flags, sanitize_time,
@@ -78,8 +81,11 @@ pub(super) struct GstPipeline {
     /// missing `libgstallocators`).
     pub(super) import_formats: Vec<(u32, u64)>,
     pub(super) dmabuf_disabled: bool,
+    pub(super) used_playbin3: bool,
     pub(super) dmabuf_lifecycle: Arc<DmabufLifecycle<GstSampleRef>>,
     pub(super) plane_pool: PlaneBufferPool,
+    /// Target of the last successful accurate seek in nanoseconds, or `GST_CLOCK_TIME_NONE`.
+    last_exact_seek_ns: std::sync::atomic::AtomicU64,
 }
 
 impl Drop for GstPipeline {
@@ -89,6 +95,22 @@ impl Drop for GstPipeline {
 }
 
 impl GstPipeline {
+    /// Performs a flushing seek on `playbin` and records the target when `exact` succeeds so
+    /// segment-clipped CFR buffers can recover their unclipped frame start timestamp.
+    pub(super) fn seek(&self, rate: f64, at_ns: i64, exact: bool) -> bool {
+        let ok = self.playbin().seek(rate, at_ns, exact);
+        if ok {
+            let stored = if exact { at_ns.max(0) as u64 } else { super::state::GST_CLOCK_TIME_NONE };
+            self.last_exact_seek_ns.store(stored, std::sync::atomic::Ordering::Relaxed);
+        }
+        ok
+    }
+
+    /// Returns the target of the last successful accurate seek in seconds, if any.
+    pub(super) fn last_exact_seek(&self) -> Option<f64> {
+        super::state::gst_ns_to_secs(self.last_exact_seek_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub(super) fn playbin(&self) -> &GstElementRef {
         self.playbin.as_ref().expect("GstPipeline used after teardown")
     }
@@ -163,8 +185,11 @@ impl GstPipeline {
         headers: &[(String, String)],
         kind: Kind,
         headless: bool,
+        playbin_choice: PlaybinChoice,
     ) -> Result<Self, String> {
-        Self::build_with_dmabuf(api, source, headers, kind, headless, false, !headless, None)
+        Self::build_with_dmabuf(
+            api, source, headers, kind, headless, false, !headless, None, playbin_choice,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -178,6 +203,7 @@ impl GstPipeline {
         volume: f32,
         allow_dmabuf: bool,
         output_device: Option<&str>,
+        playbin_choice: PlaybinChoice,
     ) -> Result<Self, String> {
         let mut pipe = Self::build_with_dmabuf(
             api,
@@ -188,6 +214,7 @@ impl GstPipeline {
             video_only,
             allow_dmabuf,
             output_device,
+            playbin_choice,
         )?;
         pipe.playbin().set_bool_prop(c"mute", muted || video_only);
         pipe.playbin().set_double_prop(c"volume", f64::from(volume.clamp(0.0, 1.0)));
@@ -215,19 +242,28 @@ impl GstPipeline {
         video_only: bool,
         allow_dmabuf_hint: bool,
         output_device: Option<&str>,
+        playbin_choice: PlaybinChoice,
     ) -> Result<Self, String> {
         let gpu = (!headless && kind == Kind::Video).then(ns_linux::render_gpu_info).flatten();
         let skip_audio = kind == Kind::Video && video_only;
-        // Prefer `playbin` (`uridecodebin` / `decodebin`, which exposes per-pipeline
-        // `autoplug-sort` and `autoplug-continue` across all GStreamer 1.x versions) on recognized
-        // NVIDIA/Intel/AMD GPUs and for `video_only` playback so decoder preference and audio
-        // autoplug suppression stay scoped strictly to this pipeline with zero global rank edits.
-        let playbin = if prefers_playbin(gpu.as_ref(), skip_audio) {
-            GstElementRef::make(api, c"playbin")
-                .or_else(|_| GstElementRef::make(api, c"playbin3"))?
+        let is_appsrc = matches!(source, ResolvedSource::AppSrc(_));
+        // Force `playbin` (never falling back to `playbin3`) for `appsrc://` byte streams so
+        // `uridecodebin` / `decodebin` expose per-pipeline `autoplug-select` and cannot bypass
+        // the local-only factory filter. Also prefer `playbin` on recognized NVIDIA/Intel/AMD
+        // GPUs, for `video_only` playback, and when retrying a stalled local preroll
+        // (`PlaybinChoice::PreferPlaybin`) so hooks stay scoped strictly to this pipeline.
+        let (playbin, used_playbin3) = if is_appsrc {
+            (GstElementRef::make(api, c"playbin")?, false)
+        } else if should_use_playbin(playbin_choice, gpu.as_ref(), skip_audio) {
+            match GstElementRef::make(api, c"playbin") {
+                Ok(el) => (el, false),
+                Err(_) => (GstElementRef::make(api, c"playbin3")?, true),
+            }
         } else {
-            GstElementRef::make(api, c"playbin3")
-                .or_else(|_| GstElementRef::make(api, c"playbin"))?
+            match GstElementRef::make(api, c"playbin3") {
+                Ok(el) => (el, true),
+                Err(_) => (GstElementRef::make(api, c"playbin")?, false),
+            }
         };
         if let Some(gpu) = gpu {
             playbin.connect_gpu_decoder_sort(gpu);
@@ -247,8 +283,14 @@ impl GstPipeline {
                 None
             }
             ResolvedSource::AppSrc(stream) => {
-                playbin.set_string_prop(c"uri", c"appsrc://");
                 let slot = MediaStreamSlot::new(stream.clone());
+                if !playbin.connect_restrict_appsrc_autoplug(slot.clone()) {
+                    return Err(
+                        "could not restrict GStreamer autoplugging for in-memory media stream"
+                            .to_owned(),
+                    );
+                }
+                playbin.set_string_prop(c"uri", c"appsrc://");
                 playbin.connect_source_setup_stream(slot.clone());
                 Some(slot)
             }
@@ -275,6 +317,9 @@ impl GstPipeline {
                 let caps = GstCapsRef::from_str(api, &c_caps)?;
                 let max_buffers = if headless { 1 } else { 2 };
                 sink.appsink_configure(&caps, !headless, !headless, max_buffers);
+                if headless && sink.has_property(c"wait-on-eos") {
+                    sink.set_bool_prop(c"wait-on-eos", false);
+                }
                 playbin.set_element_prop(c"video-sink", &sink);
                 Some(sink)
             }
@@ -308,8 +353,10 @@ impl GstPipeline {
             stream_slot,
             import_formats,
             dmabuf_disabled,
+            used_playbin3,
             dmabuf_lifecycle: Arc::new(DmabufLifecycle::new()),
             plane_pool: PlaneBufferPool::new(),
+            last_exact_seek_ns: std::sync::atomic::AtomicU64::new(super::state::GST_CLOCK_TIME_NONE),
         })
     }
 
@@ -388,8 +435,13 @@ struct WorkerState {
     meta: Option<Meta>,
     error: Option<String>,
     eos: bool,
+    local_file: bool,
     seeking: bool,
+    reopening: bool,
+    gst_buffering: bool,
+    stalled: bool,
     parked: bool,
+    parked_undrawn: bool,
     undrawn_paused: bool,
     undrawn_suppressed: bool,
     first_frame_hold: FirstFrameLatch,
@@ -398,13 +450,35 @@ struct WorkerState {
     latest_frame: Option<(DecodedFrame, f64)>,
 }
 
+impl WorkerState {
+    pub(super) fn is_buffering(&self) -> bool {
+        classify_buffering(BufferingInput {
+            has_error: self.error.is_some(),
+            eos: self.eos,
+            ready: self.ready,
+            reopening: self.reopening,
+            undrawn_paused: self.undrawn_paused,
+            local_file: self.local_file,
+            seeking: self.seeking,
+            gst_buffering: self.gst_buffering,
+            stalled: self.stalled,
+        })
+    }
+}
+
 struct WorkerChannel {
     state: Mutex<WorkerState>,
     cv: Condvar,
 }
 
 impl WorkerChannel {
-    fn new(kind: Kind, muted: bool, volume: f32, output_device: Option<String>) -> Self {
+    fn new(
+        kind: Kind,
+        local_file: bool,
+        muted: bool,
+        volume: f32,
+        output_device: Option<String>,
+    ) -> Self {
         Self {
             state: Mutex::new(WorkerState {
                 stop: false,
@@ -420,8 +494,13 @@ impl WorkerChannel {
                 meta: None,
                 error: None,
                 eos: false,
+                local_file,
                 seeking: false,
+                reopening: false,
+                gst_buffering: false,
+                stalled: false,
                 parked: false,
+                parked_undrawn: false,
                 undrawn_paused: false,
                 undrawn_suppressed: false,
                 first_frame_hold: FirstFrameLatch::new(kind),
@@ -468,7 +547,14 @@ impl WorkerHandle {
     ) -> Result<Self, String> {
         let init_muted = muted || video_only;
         let init_device = normalize_gst_audio_device(output_device);
-        let channel = Arc::new(WorkerChannel::new(kind, init_muted, volume, init_device.clone()));
+        let local_file = is_local_file_media_source(&source);
+        let channel = Arc::new(WorkerChannel::new(
+            kind,
+            local_file,
+            init_muted,
+            volume,
+            init_device.clone(),
+        ));
         let worker_ch = Arc::clone(&channel);
         let weak_shared = Arc::downgrade(shared);
         std::thread::Builder::new()
@@ -537,6 +623,7 @@ impl WorkerHandle {
                 }
                 s.want_playing = true;
                 s.want_rate = rate;
+                s.parked_undrawn = false;
             } else {
                 let was_playing = s.want_playing;
                 s.want_playing = false;
@@ -563,6 +650,7 @@ impl WorkerHandle {
             s.pending_seek =
                 Some(SeekCmd { at: clean_at, exact, rate: rate.max(0.01), restart: false });
             s.seeking = true;
+            s.parked_undrawn = false;
             s.eos = false;
             s.position = clean_at;
             s.position_at = None;
@@ -580,6 +668,7 @@ impl WorkerHandle {
             s.want_rate = rate;
             s.pending_seek = Some(SeekCmd { at: 0.0, exact: true, rate, restart: true });
             s.seeking = true;
+            s.parked_undrawn = false;
             s.eos = false;
             s.position = 0.0;
             s.position_at = None;
@@ -593,6 +682,8 @@ impl WorkerHandle {
         let s = lock(&self.channel.state);
         if s.want_playing
             && !s.seeking
+            && !s.gst_buffering
+            && !s.stalled
             && !s.eos
             && !s.undrawn_paused
             && !s.parked
@@ -616,12 +707,27 @@ impl WorkerHandle {
         lock(&self.channel.state).eos
     }
 
+    pub(super) fn buffering(&self) -> bool {
+        lock(&self.channel.state).is_buffering()
+    }
+
     pub(super) fn note_pulled(&self, now: Instant) {
         let wake = {
-            let mut s = lock(&self.channel.state);
+            let mut guard = lock(&self.channel.state);
+            let s = &mut *guard;
             s.last_pulled_at = now;
-            if s.undrawn_suppressed || s.undrawn_paused || (s.parked && s.want_playing) {
-                s.undrawn_suppressed = false;
+            let action = decide_pull_wake(
+                &mut s.parked_undrawn, &mut s.undrawn_suppressed, s.undrawn_paused,
+                s.parked, s.want_playing, s.pending_seek.is_some(), s.error.is_some(),
+            );
+            if action == PullWake::RestoreParkedFrame {
+                s.pending_seek = Some(SeekCmd {
+                    at: sanitize_time(s.position), exact: true,
+                    rate: s.want_rate.max(0.01), restart: false,
+                });
+                s.seeking = true;
+            }
+            if action != PullWake::None {
                 s.cmd_gen = s.cmd_gen.wrapping_add(1);
                 true
             } else {

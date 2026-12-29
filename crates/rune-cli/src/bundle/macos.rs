@@ -515,7 +515,16 @@ pub fn package_macos(
             ));
         }
         // Hard rule: explicit identity MUST fail hard if codesign fails; never fall back to `-`.
-        run_command_spec(&build_codesign_command(&app_dir, mode), "codesign")?;
+        // Sign nested code inside-out without `--deep` so helpers keep their own entitlements.
+        let sign_cmds = crate::bundle::nested_sign::plan_macos_codesign_commands(
+            &app_dir,
+            &cfg.bin,
+            mode,
+            &cfg.signing,
+        )?;
+        for cmd in &sign_cmds {
+            run_command_spec(cmd, "codesign")?;
+        }
         signed = true;
     }
 
@@ -557,7 +566,7 @@ pub fn package_macos(
             return Err(CliError::new("building `.dmg` images requires a macOS host with `hdiutil`"));
         }
         let dmg_path = planned_output_path(cfg, BundleFormat::Dmg);
-        run_command_spec(&build_hdiutil_command(&app_dir, &cfg.name, &dmg_path), "hdiutil")?;
+        crate::bundle::dmg::build_dmg(cfg, &app_dir, &dmg_path, sign_mode.as_ref())?;
         if let Some(auth) = &notary_auth {
             run_command_spec(&build_notarytool_command(&dmg_path, auth), "xcrun notarytool")?;
             run_command_spec(&build_stapler_command(&dmg_path), "xcrun stapler")?;

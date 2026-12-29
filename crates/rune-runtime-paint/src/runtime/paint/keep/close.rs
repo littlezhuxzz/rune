@@ -104,11 +104,23 @@ impl PaintKeepCloseCoreExt for RuntimeCore {
                     let lifted = if layer_paint_order.is_empty() { &[][..] } else { lifted_anchors.as_slice() };
                     k.invalidate_clean_inst_spans_from(start);
                     scan::unmark_after(&self.tree, k, owner, start, owner_slot, layer_opacity, lifted);
-                } else if self.instances.len() != before + 1 {
-                    // A cached scope elided or replaced what it drew.
-                    let k = self.paint.keep.or_insert();
-                    k.invalidate_clean_inst_spans_from(start);
-                    k.recs[owner].set_keep(false);
+                } else {
+                    if self.instances.len() != before + 1 {
+                        // A cached scope elided or replaced what it drew.
+                        let k = self.paint.keep.or_insert();
+                        k.invalidate_clean_inst_spans_from(start);
+                        k.recs[owner].set_keep(false);
+                    }
+                    if self.paint.spatial.has_open() {
+                        #[cfg(debug_assertions)]
+                        {
+                            let n = self.tree.node(owner);
+                            let (id, reason) = (n.id, crate::runtime::paint::spatial::spill_warn::describe_layer_spill(n));
+                            self.paint.spatial.mark_active_spilled_for(id, reason);
+                        }
+                        self.spill_active_spatial();
+                        if self.paint.spatial.needs_retry { return; }
+                    }
                 }
             }
             let k = self.paint.keep.or_insert();

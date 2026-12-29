@@ -290,6 +290,32 @@ impl<S: 'static> App<S> {
         self
     }
 
+    /// On macOS, detaches and releases only this window's `CAMetalLayer` surface once the window
+    /// stays hidden, minimized, or inside a hidden application (`Tx::hide_app` / Command-H) for
+    /// `after`, while keeping the native window, GPU device, renderer, node tree, focus, scroll
+    /// state, and GPU caches intact. This frees the last presented full-size drawable retained by
+    /// `CAMetalLayer`'s image queue without paying for a window or GPU device rebuild on reopen.
+    ///
+    /// Showing, unminimizing, or uncovering the window recreates the surface on the same GPU
+    /// device automatically without counting as a device loss or software-fallback strike.
+    /// Detaching waits until any pending native full-screen exit or in-flight drawable finishes.
+    ///
+    /// Disabled by default (`None`). Ignored on launchers, non-macOS platforms, mobile, and the
+    /// web.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use rune::{App, AppSpec, el};
+    ///
+    /// App::new(AppSpec::new("Tray Tool", (800.0, 600.0), || (), |_, _| el()))
+    ///     .release_surface_when_hidden(Duration::from_secs(5))
+    ///     .run();
+    /// ```
+    pub fn release_surface_when_hidden(mut self, after: std::time::Duration) -> Self {
+        self.release_surface_hidden = Some(after);
+        self
+    }
+
     /// Runs until the app quits. Agent-tooling arguments (`--snap`, `--tree`, ...) render
     /// headless instead: the window requests are ignored there, and updates apply each frame.
     /// Prints the error to stderr and exits 1 when the app can't start (no display, or the first
@@ -404,6 +430,7 @@ impl<S: 'static> App<S> {
             #[cfg(not(any(feature = "tooling", all(debug_assertions, feature = "devtools"), test, feature = "test-hooks")))]
             Err(StartError::Window(WITHOUT_TOOLING.into()))
         } else {
+            self.prepare_crash_capture();
             if self.open && let Some(name) = args.scene.as_deref() {
                 resolve_scene(&self.spec, name).map_err(StartError::Headless)?;
             }
@@ -472,6 +499,9 @@ impl<S: 'static> App<S> {
         }
         if let Some(policy) = self.window_options.blur_policy_override() {
             self.runtime.blur_policy = policy;
+        }
+        if let Some(policy) = self.window_options.backdrop_blur_batching_override() {
+            self.runtime.backdrop_blur_batching = policy;
         }
         if let Some(on) = self.window_options.text_drag_and_drop_override() {
             self.runtime.text_drag_and_drop = on;

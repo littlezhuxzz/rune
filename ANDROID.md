@@ -28,6 +28,7 @@ Rune runs natively on Android without `winit`'s event loop at runtime: a small K
   - `RuneShare` / `RuneShareProvider`: drives `Tx::share` through `Intent.createChooser` (reporting `EXTRA_CHOSEN_COMPONENT` via a one-shot `PendingIntent` broadcast receiver and `Ok(None)` on dismissal or unreported outcomes after a 120 ms settle window), surviving configuration changes across `RuneActivity`/`RuneView` recreation and serving shared files read-only via opaque 128-bit tokens.
   - `RuneCredentials`: backs `rune::credentials::Credentials::system()` with a non-exportable `AndroidKeyStore` AES-256-GCM key (fresh random 96-bit IV per write, canonical `(service, account)` GCM AAD) and `MODE_PRIVATE` `SharedPreferences` (`dev.rune.credentials.v1`). Apps enabling Android Auto Backup should exclude `dev.rune.credentials.v1.xml` because Keystore keys do not transfer across devices; unrecoverable or tampered blobs surface cleanly as `CredentialError::Failed`.
   - `RuneAppWidget`: process-wide AndroidX-free bridge for `rune::android::{request_widget_update, notify_widget_view_data_changed}`, broadcasting explicit `AppWidgetManager.ACTION_APPWIDGET_UPDATE` intents and notifying collection views from any Rust thread.
+  - `RuneDeviceSignals`: opt-in, AndroidX-free listener helper for `App::on_shake` (`SensorManager` `TYPE_ACCELEROMETER` at `SENSOR_DELAY_UI`, registered only while subscribed and resumed, unregistered on pause/stop/teardown) and `App::on_screenshot` (Android 14+ / API 34+ `Activity.registerScreenCaptureCallback`, registered only while subscribed, started, and `android.permission.DETECT_SCREEN_CAPTURE` is granted; no-op on older API levels or when the permission is omitted).
   - `RuneMediaPlayer` / `RuneHlsEngine`: AndroidX-free hardware video and audio playback via `MediaExtractor` + `MediaCodec` + `ImageReader` + `AudioTrack` for progressive files/streams, with automatic routing to Android's framework `MediaPlayer` (`NuPlayer`) + `ImageReader` on an owned `HandlerThread` for HLS playlists (`.m3u8` fast path plus bounded HTTP manifest sniffing on `MediaExtractor` `IOException`, supporting live streams, ABR resolution changes, metadata probing, and still-frame decoding without Gradle or Media3/AndroidX AARs).
 - **Document picker (`Tx::pick_file`, `Tx::pick_files`, `Tx::pick_save_file`)**:
   - Handle-based dialogs launch `ACTION_OPEN_DOCUMENT` (single or multi-select with filter extensions mapped to MIME types) or `ACTION_CREATE_DOCUMENT` (with the suggested file name).
@@ -101,7 +102,8 @@ By default—for both debug and `--release` builds—`rune android build`/`run` 
 | Mode | APK packaging | `target/` `.so` (host symbolication) | Tradeoff |
 | --- | --- | --- | --- |
 | Default | Staged `llvm-strip --strip-debug`, uncompressed 16 KiB-aligned `.so`, `d8` | Untouched (full symbols) | Small APK and small installed footprint; direct `mmap` from APK; full host symbolication |
-| `--compact` | Staged `llvm-strip --strip-debug`, level-9 deflated `.so` + R8 DEX, `extractNativeLibs="true"` | Untouched (full symbols) | Smallest APK download; Android extracts `.so` to app storage at install time |
+| `--compact` | Staged `llvm-strip --strip-all` (`--strip symbols`), level-9 deflated `.so` + R8 DEX, `extractNativeLibs="true"` | Untouched (full symbols) | Smallest APK download; Android extracts `.so` to app storage at install time (pass `--strip debuginfo` to keep `.symtab` for on-device tombstones) |
+| `--minify --strip symbols` | Staged `llvm-strip --strip-all`, uncompressed 16 KiB-aligned `.so` + R8 DEX, `extractNativeLibs="false"` | Untouched (full symbols) | Smallest installed footprint; avoids storing a second extracted `.so` copy on device |
 | `--keep-debug-symbols` | Unstripped `.so` in APK (can add ~800+ MiB of DWARF on untrimmed dev builds) | Untouched (full symbols) | Keeps DWARF inside the APK; silences the oversized `.so` build note |
 
 #### Cutting `target/` disk usage and link time on dev builds
@@ -124,8 +126,11 @@ When minimizing APK download size matters more than direct-from-APK mapping, opt
 
 - `--compress-native-libs` (`compress_native_libs = true`): deflates `lib/<abi>/*.so` and `classes*.dex` at maximum compression (level 9) and stages a copy of `AndroidManifest.xml` with `android:extractNativeLibs="true"` on `<application>` if omitted. If `AndroidManifest.xml` explicitly sets `android:extractNativeLibs="false"`, packaging stops with an error rather than overriding your manifest decision. Compressed libraries reduce `.apk` download size substantially, but Android extracts them into app storage at install time (increasing installed disk footprint and install time instead of `mmap`ing directly from the APK).
 - `--minify` (`minify = true`) + repeatable `--proguard-rules <file>` (`proguard_rules = [...]`): shrinks and optimizes `classes*.dex` with R8 (`com.android.tools.r8.R8` from `build-tools/lib/d8.jar`, warning and falling back to `d8` if R8 or `java` is unavailable), combining `aapt2 link --proguard` manifest rules, Rune's shipped `crates/rune/android/proguard-rules.pro` (keeping `dev.rune.**` for JNI/callbacks and suppressing compile-only `org.jetbrains.annotations.**` warnings), and any consumer rules. Shrinking DEX does not change native-library extraction or `mmap` behavior.
-- `--compact` (`compact = true`): shorthand enabling both `--compress-native-libs` and `--minify` (independent of `--keep-debug-symbols`).
-- `--keep-debug-symbols` (`keep_debug_symbols = true`): skip staged `llvm-strip --strip-debug` and package the unstripped `.so`.
+- `--strip <none|debuginfo|symbols>` (`strip = "..."`): choose staged `.so` stripping (`debuginfo` runs `llvm-strip --strip-debug`; `symbols` runs `llvm-strip --strip-all` to also drop `.symtab`/`.strtab` while preserving `.dynsym` and keeping `target/` unstripped for host symbolication).
+- `--compact` (`compact = true`): shorthand enabling `--compress-native-libs`, `--minify`, and defaulting `strip` to `symbols` when neither `--strip` nor `--keep-debug-symbols` is set.
+- `--keep-debug-symbols` (`keep_debug_symbols = true`): shorthand for `--strip none`; skip staged stripping and package the unstripped `.so`.
+
+To shrink the compiled `.so` itself on release builds, opt out of unused `rune` features with `default-features = false` (for example enabling `direct-vulkan` while omitting `wgsl-compiler`, `cpu-boot`, `desktop-shell`, and `devtools` when not needed), and consider `panic = "abort"` with `-C force-unwind-tables=no` in your release profile to drop `.eh_frame` / `.gcc_except_table` unwind tables (the panic hook still logs to logcat before aborting; internal `catch_unwind` boundaries become process aborts).
 
 ```sh
 # Cross-platform CLI (`rune android build`)
@@ -148,7 +153,11 @@ compact = true
 # minify = true
 # keep_debug_symbols = true
 proguard_rules = ["android/proguard-rules.pro"]
+# Optional Gradle-style extra shared libraries (`<dir>/<abi>/*.so`):
+# jni_libs = ["android/jniLibs"]
 ```
+
+Pass repeatable `--jni-libs <dir>` (or `jni_libs = [...]` in `[android]` / `[package.metadata.rune.android]`) to package extra native `.so` libraries laid out like Gradle's `jniLibs` (`<dir>/<abi>/*.so`). They are resolved during `.so` `DT_NEEDED` verification alongside the NDK sysroot, staged with the same `--strip` mode (without mutating the originals), and packed into `lib/<abi>/` with the same compression and 16 KiB alignment as the main library.
 
 ## Writing an Android Rune app
 
@@ -174,7 +183,7 @@ Include `crates/rune/android/src/main/java` in your Android project and declare 
 
 `RuneView` renders into its own GPU-backed `SurfaceView` `ANativeWindow`, so `RuneActivity`'s `ViewRootImpl` does not need `ThreadedRenderer` (`hwui`). Disabling View hardware acceleration on `<activity>` (leaving `<application>` hardware-accelerated) avoids triple-buffering `ViewRootImpl`'s full-screen `BLASTBufferQueue` during IME insets animations; Android allows enabling hardware acceleration per `Window` at runtime, not disabling it. If your activity embeds hardware-only Android views (`WebView`, `TextureView`, or map views) in the same activity window, omit `android:hardwareAccelerated="false"`, or keep it on the activity and set `WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED` on a `Dialog`'s `window` before calling `show()`.
 
-`RuneActivity` automatically retains the live Rust runtime across Activity configuration-change recreations (rotation, locale, `fontScale`, dark mode, or multi-window resize) without re-running `AppSpec::init`, preserving open pages, scroll offsets, focus, and text input while releasing the destroyed `Activity` and `RuneView`, and syncs Android 13+ per-app `LocaleManager.getApplicationLocales()` merged ahead of `Configuration.locales` into `rune::system_languages()`, `rune_i18n::system_languages()`, and `Cx::locale()`. Adding `android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"` to your `<activity>` declaration is still recommended as an optimization to avoid Activity recreation overhead on common changes.
+`RuneActivity` automatically retains the live Rust runtime across Activity configuration-change recreations (rotation, locale, `fontScale`, dark mode, or multi-window resize) without re-running `AppSpec.init`, preserving open pages, scroll offsets, focus, and text input while releasing the destroyed `Activity` and `RuneView`, and syncs Android 13+ per-app `LocaleManager.getApplicationLocales()` merged ahead of `Configuration.locales` into `rune::system_languages()`, `rune_i18n::system_languages()`, and `Cx::locale()`. Adding `android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"` to your `<activity>` declaration is still recommended as an optimization to avoid Activity recreation overhead on common changes.
 
 ### Incoming links (`App::on_open_url` and `intent-filter`)
 

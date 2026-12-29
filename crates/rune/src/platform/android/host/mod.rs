@@ -41,6 +41,7 @@ mod jni;
 mod render_error;
 mod saved_state;
 mod selection;
+mod signals;
 mod touch;
 
 pub use self::jni::jni_on_load;
@@ -68,6 +69,7 @@ pub(super) struct ViewBridge {
     schedule_frame: jmethodID,
     cancel_frame: jmethodID,
     schedule_wake_after: jmethodID,
+    cancel_wake_timer: jmethodID,
     post_wake: jmethodID,
     perform_haptic: jmethodID,
     set_ime_state: jmethodID,
@@ -85,6 +87,7 @@ pub(super) struct ViewBridge {
     pub(super) set_exclude_from_capture: jmethodID,
     pub(super) set_pointer_icon: jmethodID,
     pub(super) set_back_gesture_intercept: jmethodID,
+    pub(super) set_device_signal_mask: jmethodID,
     pub(super) set_color_scheme: jmethodID,
     pub(super) target_refresh_hz: jmethodID,
     pub(super) on_first_frame_presented: jmethodID,
@@ -155,12 +158,14 @@ impl ViewBridge {
             let set_pointer_icon = get_method(c"setPointerIconType", c"(I)V");
             let set_back_gesture_intercept =
                 get_method(c"setBackGestureInterceptEnabled", c"(Z)V");
+            let set_device_signal_mask = signals::lookup_method(env, cls);
             let set_color_scheme = get_method(c"setColorScheme", c"(I)V");
             let start_user_presence =
                 get_method(c"startUserPresence", c"(JLjava/lang/String;Ljava/lang/String;Z)V");
             let start_photo_pick = get_method(c"startPhotoPick", c"(JII)V");
             let start_share = super::share::jni::lookup_method(env, cls);
             let target_refresh_hz = get_method(c"targetRefreshHz", c"()F");
+            let cancel_wake_timer = get_method(c"cancelWakeTimer", c"()V");
             let on_first_frame_presented = first_frame::lookup_method(env, cls);
             let on_render_error_reported = render_error::lookup_method(env, cls);
             if let Some(del) = (**env).DeleteLocalRef { del(env, cls); }
@@ -171,6 +176,7 @@ impl ViewBridge {
             if !request_spell_check.is_null() {
                 super::spell_jni::set_spell_target(env, view, request_spell_check);
             }
+            bridge::capture_application_context(env, view);
             super::dirs::capture_from_view(env, view);
             let global = new_global(env, view);
             if global.is_null() {
@@ -183,6 +189,7 @@ impl ViewBridge {
                 schedule_frame,
                 cancel_frame,
                 schedule_wake_after,
+                cancel_wake_timer,
                 post_wake,
                 perform_haptic,
                 set_ime_state,
@@ -200,6 +207,7 @@ impl ViewBridge {
                 set_exclude_from_capture,
                 set_pointer_icon,
                 set_back_gesture_intercept,
+                set_device_signal_mask,
                 set_color_scheme,
                 target_refresh_hz,
                 on_first_frame_presented,
@@ -223,6 +231,7 @@ pub(super) struct Host {
     exclude_from_capture: bool,
     pointer_icon: i32,
     back_gesture_intercept: bool,
+    device_signal_mask: i32,
     color_scheme: Option<i32>,
     pub(super) first_frame: first_frame::FirstFrameLatch,
     pub(super) native_window: *mut rune_core::android_ffi::ANativeWindow,
@@ -265,6 +274,7 @@ impl Host {
             exclude_from_capture: false,
             pointer_icon: super::touch::POINTER_ICON_ARROW,
             back_gesture_intercept: false,
+            device_signal_mask: 0,
             color_scheme: None,
             first_frame: first_frame::FirstFrameLatch::new(),
             native_window: ptr::null_mut(),
@@ -441,6 +451,7 @@ impl Host {
         self.exclude_from_capture = false;
         self.pointer_icon = super::touch::POINTER_ICON_ARROW;
         self.back_gesture_intercept = false;
+        self.device_signal_mask = 0;
         self.color_scheme = None;
         self.first_frame.reset();
         self.stack.render_fallback.reset_view_notification();

@@ -161,7 +161,7 @@ unsafe extern "C-unwind" fn imp_did_change_backing(this: *mut AnyObject, _cmd: S
 unsafe extern "C-unwind" fn imp_did_become_key(this: *mut AnyObject, _cmd: Sel, _: *mut NSNotification) {
     // SAFETY: Valid `RuneWindowDelegate` receiver on the main thread.
     let d = unsafe { del_ref(this) };
-    if let Some(d) = d { d.queue_event(WindowEvent::Focused(true)); }
+    if let Some(d) = d { d.view().ime_activate_if_active(); d.queue_event(WindowEvent::Focused(true)); }
 }
 
 unsafe extern "C-unwind" fn imp_did_resign_key(this: *mut AnyObject, _cmd: Sel, _: *mut NSNotification) {
@@ -577,7 +577,7 @@ impl RuneWindowDelegate {
 
         if attrs.visible {
             if attrs.active {
-                window.make_key_and_order_front(None);
+                super::activation::order_front_for_launch(&window, delegate.mtm());
             } else {
                 window.order_front(None);
             }
@@ -817,12 +817,12 @@ impl RuneWindowDelegate {
     pub(crate) fn set_ime_allowed(&self, allowed: bool) { self.view().ime_set_allowed(allowed); }
 
     pub(crate) fn focus_window(&self) {
-        let _mtm = self.mtm();
+        let mtm = self.mtm();
         if !self.window().is_miniaturized() && self.window().is_visible() {
             self.ivars().initial_active.set(true);
-            // SAFETY: `_mtm` proves main-thread execution.
+            // SAFETY: `mtm` proves main-thread execution.
             let app = unsafe { NSApplication::shared_application() };
-            app.activate_ignoring_other_apps(true);
+            super::activation::activate_for_focus(&app, mtm);
             self.window().make_key_and_order_front(None);
         }
     }

@@ -52,6 +52,7 @@ mod control;
     any(
         all(target_os = "macos", feature = "macos-media"),
         all(target_os = "ios", feature = "ios-media"),
+        all(target_os = "windows", feature = "windows-media"),
         all(test, not(target_family = "wasm")),
     ),
     feature = "ogg-audio"
@@ -60,6 +61,7 @@ mod control;
     not(any(
         all(target_os = "macos", feature = "macos-media"),
         all(target_os = "ios", feature = "ios-media"),
+        all(target_os = "windows", feature = "windows-media"),
     )),
     allow(dead_code)
 )]
@@ -177,6 +179,8 @@ pub use source::ByteStream;
 pub use source::MediaRequest;
 pub use source::MediaSource;
 pub use source::MediaStream;
+pub use source::ReadCancel;
+pub use source::ReadCancelGuard;
 pub use thumbnails::Thumbnail;
 pub use thumbnails::ThumbnailPrecision;
 pub use thumbnails::ThumbnailRequest;

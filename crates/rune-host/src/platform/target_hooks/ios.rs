@@ -110,6 +110,9 @@ impl<S: 'static> IosRuntimeTarget for TypedIosRuntime<'_, S> {
     fn notify_network_path_change(&mut self);
     fn notify_clock_change(&mut self, kind: ClockChangeKind);
     fn scroll_to_top(&mut self) -> bool;
+    fn has_on_screenshot(&self) -> bool;
+    fn shake(&mut self) -> bool;
+    fn screenshot(&mut self) -> bool;
     fn dispatch_window_platform_pointer(
         &mut self,
         id: u64,
@@ -429,6 +432,23 @@ impl<S: 'static> IosAppState for TypedIosAppState<S> {
         self.rt.as_deref_mut().is_some_and(Runtime::poll_hidden)
     }
 
+    fn has_on_screenshot(&self) -> bool {
+        if let Some(rt) = &self.rt {
+            return rt.hooks.on_screenshot.is_some();
+        }
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.runtime_config.on_screenshot.is_some())
+    }
+
+    fn shake(&mut self) -> bool {
+        self.rt.as_deref_mut().is_some_and(Runtime::shake)
+    }
+
+    fn screenshot(&mut self) -> bool {
+        self.rt.as_deref_mut().is_some_and(Runtime::screenshot)
+    }
+
     #[cfg(feature = "accessibility")]
     fn perform_magic_tap(&mut self) -> bool {
         self.rt
@@ -455,6 +475,8 @@ impl<S: 'static> IosAppState for TypedIosAppState<S> {
     #[doc(hidden)] pub wide_color_blend: WideColorBlend,
     #[doc(hidden)] pub wide_color_depth: WideColorDepth,
     #[doc(hidden)] pub frame_latency: Option<u32>,
+    #[doc(hidden)] pub prewarm_effects: crate::PrewarmEffects,
+    #[doc(hidden)] pub prewarm_shaders: Vec<crate::ShaderSpec>,
     #[doc(hidden)] pub observability: WindowObservability,
     #[doc(hidden)] pub on_window: Option<OnWindow>,
     #[doc(hidden)] pub on_window_released: Option<OnWindow>,
@@ -490,6 +512,8 @@ impl PreparedIosApp {
             app.wide_color_depth,
             app.frame_latency,
         );
+        let prewarm_effects = app.prewarm_effects;
+        let prewarm_shaders = std::mem::take(&mut app.prewarm_shaders);
         let compositor = app.compositor.take();
         let observability = app.observability.take();
         let on_window = app.on_window.take();
@@ -523,6 +547,8 @@ impl PreparedIosApp {
             wide_color_blend,
             wide_color_depth,
             frame_latency,
+            prewarm_effects,
+            prewarm_shaders,
             observability,
             on_window,
             on_window_released,

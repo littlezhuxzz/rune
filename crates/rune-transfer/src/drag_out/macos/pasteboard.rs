@@ -26,9 +26,10 @@ pub(super) fn pasteboard_items(start: &DragOutStart) -> Vec<Retained<NSPasteboar
         )
     };
     let item = &start.item;
-    let custom: Vec<(NSPasteboardType, &[u8])> = item
-        .custom_data()
-        .filter_map(|(mime, bytes)| Some((mime_to_uti(mime)?, bytes)))
+    let materialized = item.materialize_custom_data();
+    let custom: Vec<(NSPasteboardType, &[u8])> = materialized
+        .iter()
+        .filter_map(|(mime, bytes)| Some((mime_to_uti(mime)?, bytes.as_ref())))
         .collect();
     let overrides = |builtin: &NSPasteboardType| custom.iter().any(|(uti, _)| uti == builtin);
     let mut out = Vec::with_capacity(item.paths().len());
@@ -43,10 +44,10 @@ pub(super) fn pasteboard_items(start: &DragOutStart) -> Vec<Retained<NSPasteboar
         if i > 0 || !overrides(&ty_file_url) {
             p.set_string_for_type(&url, &ty_file_url);
         }
-        if i > 0 || !overrides(&ty_url) {
+        if !item.is_files_only() && (i > 0 || !overrides(&ty_url)) {
             p.set_string_for_type(&url, &ty_url);
         }
-        if item.plain_text().is_none() && (i > 0 || !overrides(&ty_string)) {
+        if !item.is_files_only() && item.plain_text().is_none() && (i > 0 || !overrides(&ty_string)) {
             p.set_string_for_type(&ns_path, &ty_string);
         }
         out.push(p);
@@ -55,10 +56,10 @@ pub(super) fn pasteboard_items(start: &DragOutStart) -> Vec<Retained<NSPasteboar
         if !item.paths().is_empty() {
             return None;
         }
-        item.custom_data().find_map(|(mime, bytes)| {
+        materialized.iter().find_map(|(mime, bytes)| {
             media_type(mime)
                 .eq_ignore_ascii_case(MIME_URI_LIST)
-                .then(|| uri_list::parse_first_url(bytes))
+                .then(|| uri_list::parse_first_url(bytes.as_ref()))
                 .flatten()
         })
     });

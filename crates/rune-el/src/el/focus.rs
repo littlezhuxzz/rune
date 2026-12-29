@@ -56,7 +56,7 @@ use crate::states::downcast;
     /// [`crate::El::landmark_entry`].
     pub landmark_entry: bool,
     /// [`crate::El::tab_always`]: stay in `Tab` order even when Full Keyboard Access is off.
-    pub tab_always: bool,
+    pub tab_always: bool, pub claims_menu_keys: bool,
     pub order: i32,
     pub group: bool,
     /// [`crate::El::focus_group_item`]: opt out of an enclosing roving [`crate::El::focus_group`].
@@ -149,7 +149,7 @@ impl crate::cold::Empty for FocusSpec {
         press_focus: PressFocus::Default,
         autofocus: false,
         landmark_entry: false,
-        tab_always: false,
+        tab_always: false, claims_menu_keys: false,
         order: 0,
         group: false,
         group_opt_out: false,
@@ -211,10 +211,11 @@ impl crate::cold::Empty for FocusSpec {
 #[derive(Clone)]
 #[doc(hidden)] pub struct ModalSpec {
     pub dismiss: Option<PressFn>,
-    pub outside: bool,
-    pub wheel_outside: bool,
+    pub outside: bool, pub escape: bool,
+    pub wheel_outside: bool, pub wheel_through: bool,
+    pub primary_repost: bool,
     pub secondary_repost: Option<bool>,
-    pub scope: Option<String>,
+    pub scope: Option<String>, pub accessories: Vec<String>,
 }
 
 struct OnKey;

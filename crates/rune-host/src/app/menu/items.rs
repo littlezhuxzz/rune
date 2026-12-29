@@ -37,6 +37,8 @@ pub enum MenuLocation {
     #[doc(hidden)] pub location: Location,
     #[doc(hidden)] pub after: Option<String>,
     #[doc(hidden)] pub equivalent: Option<Shortcut>,
+    #[doc(hidden)] pub shortcut_hint: Option<String>,
+    #[doc(hidden)] pub badge: Option<String>,
     #[doc(hidden)] pub access_key: Option<char>,
     #[doc(hidden)] pub menu_access_key: Option<char>,
     #[doc(hidden)] pub keys_first: bool,
@@ -57,6 +59,8 @@ impl ItemMeta {
             location: Location::App,
             after: None,
             equivalent: None,
+            shortcut_hint: None,
+            badge: None,
             access_key: None,
             menu_access_key: None,
             keys_first: false,
@@ -431,6 +435,22 @@ impl<S> MenuItem<S> {
     /// menu without the anchor takes the item at its end, as without one.
     pub fn after(mut self, anchor: impl Into<String>) -> Self { self.meta.after = Some(anchor.into()); self }
     pub fn key_equivalent(mut self, shortcut: Shortcut) -> Self { self.meta.equivalent = Some(shortcut); self }
+    /// A display-only shortcut hint string (for example `"Ctrl+Shift+P / F1"`) that never
+    /// registers a native accelerator, `NSMenuItem.keyEquivalent`, or in-window key binding.
+    ///
+    /// Independent of [`Self::key_equivalent`] regardless of setter order: when both are set, a
+    /// non-empty hint overrides the displayed text where supported while leaving `key_equivalent`
+    /// active. Passing `""` clears the hint and restores the `key_equivalent` display.
+    ///
+    /// Rendered on Windows (after `\t`) and in `rune-kit`'s in-window `Menubar::from_menu_items`
+    /// (also exposed as an accessible description rather than `aria-keyshortcuts`). Omitted on
+    /// native macOS `NSMenuItem`, Linux `com.canonical.dbusmenu`, and iOS `UIMenu`, which do not
+    /// provide a passive free-form shortcut column; any explicit `key_equivalent` is preserved.
+    pub fn shortcut_hint(mut self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        self.meta.shortcut_hint = (!hint.is_empty()).then_some(hint);
+        self
+    }
     /// Explicit mnemonic access key for this item or submenu on Windows and Linux global menus
     /// (for example `'s'` on `"Save & Close"` underlines `S` while escaping literal `&` on Windows
     /// or `_` on Linux `com.canonical.dbusmenu`). Appends `(&X)` / `(_X)` when the character
@@ -480,6 +500,19 @@ impl<S> MenuItem<S> {
     pub fn after_anchor(&self) -> Option<&str> { self.meta.after.as_deref() }
     /// Keyboard shortcut set via [`Self::key_equivalent`], if any.
     pub fn key_equivalent_shortcut(&self) -> Option<&Shortcut> { self.meta.equivalent.as_ref() }
+    /// Display-only shortcut hint set via [`Self::shortcut_hint`], if any.
+    pub fn shortcut_hint_text(&self) -> Option<&str> { self.meta.shortcut_hint.as_deref().filter(|h| !h.is_empty()) }
+    /// Short plain-text status badge shown on this item or submenu row (for example `"offline"`).
+    /// Empty strings clear the badge. Uses `NSMenuItemBadge` on macOS 14+, a trailing chip in
+    /// in-window `rune-kit` menubars, and a `" (badge)"` title suffix on older macOS, Windows,
+    /// Linux `dbusmenu`, and iOS.
+    pub fn badge(mut self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        self.meta.badge = (!text.is_empty()).then_some(text);
+        self
+    }
+    /// Non-empty status badge text set via [`Self::badge`], if any.
+    pub fn badge_text(&self) -> Option<&str> { self.meta.badge.as_deref().filter(|b| !b.is_empty()) }
     /// Explicit item mnemonic access key set via [`Self::access_key`], if any.
     pub fn access_key_char(&self) -> Option<char> { self.meta.access_key }
     /// Explicit top-level menu mnemonic access key set via [`Self::menu_access_key`], if any.

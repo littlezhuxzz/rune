@@ -40,6 +40,18 @@ pub(crate) const fn supports_d3d12_resource_binding_tier(
     tier.0 >= D3D12_RESOURCE_BINDING_TIER_2.0
 }
 
+/// Baseline features guaranteed by every DX12 adapter Rune accepts (`D3D_FEATURE_LEVEL_11_0`+).
+///
+/// Direct3D feature level 11_0 mandates all six 16-bit normalized formats (`R16`/`RG16`/`RGBA16`
+/// `UNORM` and `SNORM`), so `TEXTURE_FORMAT_16BIT_NORM` is advertised without creating an
+/// `ID3D12Device` (preserving zero-device [`Dx12Instance::enumerate_adapters`]).
+const BASE_DX12_FEATURES: types::Features = types::Features::DUAL_SOURCE_BLENDING
+    .union(types::Features::TEXTURE_FORMAT_16BIT_NORM)
+    .union(types::Features::TEXTURE_COMPRESSION_BC)
+    .union(types::Features::TIMESTAMP_QUERY)
+    .union(types::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    .union(types::Features::IMMEDIATES);
+
 /// Lowest Intel Windows DX12 driver major version allowed to use `ID3D12PipelineLibrary`.
 const MIN_INTEL_DX12_PIPELINE_LIBRARY_MAJOR: u16 = 31;
 
@@ -59,6 +71,21 @@ pub(super) fn supports_d3d12_pipeline_library_driver(
             driver_version,
             Some([major, ..]) if (1..MIN_INTEL_DX12_PIPELINE_LIBRARY_MAJOR).contains(&major)
         ))
+}
+
+/// Returns whether verified DXIL-only `Create*PipelineState` calls may bypass `DX12_PSO_LOCK` on
+/// this adapter.
+///
+/// Software rasterizers (WARP) and pre-31 Intel DX12 user-mode drivers stay serialized to match
+/// the existing legacy-driver safety baseline.
+#[inline]
+#[must_use]
+pub(super) fn supports_parallel_dxil_pso(
+    is_software: bool,
+    vendor_id: u32,
+    driver_version: Option<[u16; 4]>,
+) -> bool {
+    !is_software && supports_d3d12_pipeline_library_driver(vendor_id, driver_version)
 }
 
 /// Takes a cached precreated value out of `slot` at most once (recovering from mutex poison).
@@ -115,29 +142,36 @@ pub struct Dx12Instance {
     pub(crate) factory: IDXGIFactory4,
     pub(crate) allow_tearing: bool,
     pub(crate) waitable_mode: types::Dx12UseFrameLatencyWaitableObject,
+    pub(crate) shader_compiler: types::Dx12Compiler,
 }
 
 impl Dx12Instance {
     /// Creates a DX12 instance using System32 `d3d12.dll` and `dxgi.dll` (zero compiler DLLs)
     /// with the default `Wait` frame-latency waitable-object policy.
     pub fn new(flags: types::InstanceFlags) -> Result<Self, Dx12Error> {
-        Self::new_inner(flags, types::Dx12UseFrameLatencyWaitableObject::Wait)
+        Self::new_inner(
+            flags,
+            types::Dx12UseFrameLatencyWaitableObject::Wait,
+            types::Dx12Compiler::Auto,
+        )
     }
 
     /// Creates a DX12 instance honoring `options` (applying environment overrides to instance
-    /// flags and the frame-latency waitable-object policy).
+    /// flags, shader compiler selection, and the frame-latency waitable-object policy).
     pub fn new_with_options(
         flags: types::InstanceFlags,
         options: &types::Dx12BackendOptions,
     ) -> Result<Self, Dx12Error> {
         let flags = flags.with_env();
         let waitable_mode = options.latency_waitable_object.clone().with_env();
-        Self::new_inner(flags, waitable_mode)
+        let shader_compiler = options.shader_compiler.clone().with_env();
+        Self::new_inner(flags, waitable_mode, shader_compiler)
     }
 
     fn new_inner(
         flags: types::InstanceFlags,
         waitable_mode: types::Dx12UseFrameLatencyWaitableObject,
+        shader_compiler: types::Dx12Compiler,
     ) -> Result<Self, Dx12Error> {
         let lib = D3d12Lib::load()?;
         let validation = flags.intersects(
@@ -153,6 +187,7 @@ impl Dx12Instance {
             factory,
             allow_tearing,
             waitable_mode,
+            shader_compiler,
         })
     }
 
@@ -327,6 +362,7 @@ impl Dx12Instance {
             info,
             is_software,
             lib: Arc::clone(&self.lib),
+            shader_compiler: self.shader_compiler.clone(),
             precreated: Arc::new(Mutex::new(precreated)),
         }
     }
@@ -341,6 +377,7 @@ pub struct Dx12Adapter {
     pub(crate) info: types::AdapterInfo,
     pub(crate) is_software: bool,
     pub(crate) lib: Arc<D3d12Lib>,
+    pub(crate) shader_compiler: types::Dx12Compiler,
     pub(crate) precreated: Arc<Mutex<Option<PrecreatedDevice>>>,
 }
 
@@ -383,10 +420,7 @@ impl Dx12Adapter {
 
     #[must_use]
     pub fn features(&self) -> types::Features {
-        let mut features = types::Features::DUAL_SOURCE_BLENDING
-            | types::Features::TEXTURE_COMPRESSION_BC
-            | types::Features::TIMESTAMP_QUERY
-            | types::Features::IMMEDIATES;
+        let mut features = BASE_DX12_FEATURES;
         if !self.is_software
             && supports_d3d12_pipeline_library_driver(
                 self.desc.VendorId,
@@ -492,9 +526,10 @@ impl Dx12Adapter {
             };
         }
         let mut shader_cache = D3D12_FEATURE_DATA_SHADER_CACHE::default();
+        let allow_parallel_dxil_pso =
+            supports_parallel_dxil_pso(self.is_software, self.desc.VendorId, driver_ver);
         // SAFETY: `shader_cache` matches `D3D12_FEATURE_SHADER_CACHE`.
-        let supports_pipeline_library = !self.is_software
-            && supports_d3d12_pipeline_library_driver(self.desc.VendorId, driver_ver)
+        let supports_pipeline_library = allow_parallel_dxil_pso
             && unsafe {
                 raw.CheckFeatureSupport(
                     D3D12_FEATURE_SHADER_CACHE,
@@ -506,11 +541,7 @@ impl Dx12Adapter {
             && shader_cache.SupportFlags.contains(D3D12_SHADER_CACHE_SUPPORT_LIBRARY)
             && raw.cast::<ID3D12Device1>().is_ok();
 
-        let mut features = types::Features::DUAL_SOURCE_BLENDING
-            | types::Features::TEXTURE_COMPRESSION_BC
-            | types::Features::TIMESTAMP_QUERY
-            | types::Features::IMMEDIATES
-            | desc.required_features;
+        let mut features = BASE_DX12_FEATURES | desc.required_features;
         if supports_pipeline_library {
             features |= types::Features::PIPELINE_CACHE;
         } else {
@@ -525,12 +556,14 @@ impl Dx12Adapter {
             sub_sys_id: self.desc.SubSysId,
             revision: self.desc.Revision,
             is_software: self.is_software,
+            allow_parallel_dxil_pso,
             supports_pipeline_library,
             is_uma,
             info,
             features,
             limits,
             lib: Arc::clone(&self.lib),
+            shader_compiler: self.shader_compiler.clone(),
             heaps,
             allocator,
             sync: Arc::clone(&sync),

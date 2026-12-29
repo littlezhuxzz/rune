@@ -77,6 +77,8 @@ pub fn leave_preferences_to_app() {
     LEAVE_TO_APP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub use rune_core::runtime_pods::caret_blink::{CaretBlinkRate, set_caret_blink_rate, set_caret_blink_timeout};
+
 /// Whether the app called [`leave_preferences_to_app`] (or set the thread-local test override).
 #[cfg(any(test, feature = "test-hooks", target_os = "linux"))]
 #[doc(hidden)] pub fn left_to_app() -> bool {
@@ -85,6 +87,25 @@ pub fn leave_preferences_to_app() {
         return v;
     }
     LEAVE_TO_APP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the OS's natural scrolling setting is enabled, or `None` where the platform does not
+/// expose it. On macOS, reads `com.apple.swipescrolldirection` from
+/// `NSUserDefaults.standardUserDefaults` (defaulting to `Some(true)` when unset, matching macOS's
+/// default since OS X 10.7).
+#[doc(hidden)] pub fn natural_scrolling() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let defaults = rune_objc::foundation::NSUserDefaults::standard_user_defaults();
+        let key = rune_objc::NSString::from_str("com.apple.swipescrolldirection");
+        if defaults.object_for_key(&key).is_some() {
+            Some(defaults.bool_for_key(&key))
+        } else {
+            Some(true)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    { None }
 }
 
 #[cfg(target_os = "macos")]

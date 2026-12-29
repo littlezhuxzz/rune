@@ -66,7 +66,7 @@ impl Tx {
     /// empty, hidden, or already-closed keys are ignored as a no-op. When called more than once in
     /// the same turn, the last call wins.
     ///
-    /// Has no effect on single-canvas `wasm32` hosts.
+    /// On `wasm32`, focuses the matching primary, in-canvas, or open shared popup window.
     pub fn focus_window(&mut self, key: impl Into<String>) {
         self.cold_mut().focus_window = Some((crate::app::window_request_order(), key.into()));
     }
@@ -332,11 +332,12 @@ impl Tx {
     }
 
     /// Open `url` in the system's default handler once this handler's frame is done: a browser
-    /// for `http:` and `https:`, the mail app for `mailto:`. Other schemes (`file:`, an app's
+    /// for `http:` and `https:`, the mail app for `mailto:`, the dialer for `tel:`, and the
+    /// messages app for `sms:`. Other schemes (`file:`, an app's
     /// own) and malformed links are refused here with the reason and nothing opens. Headless
     /// runs and tests open nothing; read the requests with `Runtime::take_url_requests`.
     /// [`Tx::open_url_then`] also says whether the open worked; failure logs strip userinfo,
-    /// non-root paths, queries, fragments, and `mailto:` recipients, and
+    /// non-root paths, queries, fragments, and `mailto:`/`tel:`/`sms:` recipients, and
     /// [`Tx::open_url_redacted`] / [`Tx::open_url_redacted_then`] omit the URL completely.
     pub fn open_url(&mut self, url: &str) -> Result<(), crate::open_url::OpenUrlError> {
         let url = crate::open_url::check(url)?;
@@ -789,7 +790,7 @@ impl Tx {
     /// only that window without dropping `S` or closing the primary window, so the same key can
     /// be opened again later. Its key must differ from every currently open window's key.
     ///
-    /// On `wasm32` (single-canvas web), returns a handle without opening a window.
+    /// On `wasm32`, opens a same-origin popup via `window.open` (`on_open_failed` if blocked).
     pub fn open_shared_window<W: SharedWindowOpen>(&mut self, spec: W) -> W::Handle {
         let (handle, request) = spec.into_shared_window_open();
         if let Some(request) = request {

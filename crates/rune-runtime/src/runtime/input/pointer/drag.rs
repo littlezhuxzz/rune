@@ -17,8 +17,8 @@ impl RuntimeCore {
     /// Like [`Self::cancel_pointer`], preserving an active in-app payload drag owned by this
     /// window (along with its hover/preview and held primary mouse button) while cancelling any
     /// unrelated pointer/touch captures. Used on Wayland when `wl_data_device.start_drag` causes
-    /// the compositor to emit `wl_keyboard.leave` or `wl_touch.cancel` while its DnD grab owns
-    /// drop and cancellation.
+    /// the compositor to emit `wl_pointer.leave` (`CaptureLost`), `wl_keyboard.leave`, or
+    /// `wl_touch.cancel` while its DnD grab owns drop and cancellation.
     #[doc(hidden)] pub fn cancel_pointer_keep_app_drag(&mut self) {
         if !self.owns_active_app_drag() {
             self.cancel_pointer();
@@ -172,7 +172,9 @@ impl RuntimeCore {
     /// drag it was making, and with it the list's edge scroll. Returns the press.
     #[doc(hidden)] pub fn drop_press(&mut self) -> Option<Box<capture::Held>> {
         self.select_step(selectable::phase::Event::Release);
-        self.stop_drag_edge_scroll();
+        if self.pointer.file_drag_pos().is_none() {
+            self.stop_drag_edge_scroll();
+        }
         self.pointer.long_press.disarm_mouse();
         self.pointer.end_press_repeat();
         let held = self.pointer.press.drop_held();
@@ -339,6 +341,87 @@ impl RuntimeCore {
         self.pointer.drag_out_request = Some(crate::drag_out::DragOutStart { path, item, rect, bounds: r, press });
         self.drop_press();
         self.pointer_leave();
+        true
+    }
+
+    /// Whether a primary-button pointer press currently held by this runtime is owned by an
+    /// `on_drag` handler (eligible for [`crate::Tx::start_drag_out`]).
+    #[inline]
+    #[doc(hidden)] pub fn has_held_primary_drag(&self) -> bool {
+        !self.edit.input_click.captured()
+            && self.pointer.press.held().is_some_and(|h| {
+                h.button == crate::PointerButton::Primary && h.drag_handler.is_some()
+            })
+    }
+
+    /// Starts an OS `drag_out` session carrying `item` from the currently held primary `on_drag`
+    /// press (from [`crate::Tx::start_drag_out`]), ending the `on_drag` gesture with a cancelled
+    /// `Phase::Up`. Returns `false` without disturbing the press when `item` is empty, OS drags
+    /// are unsupported, or no primary `on_drag` press is held.
+    #[doc(hidden)] pub fn start_drag_out_from_held_drag(&mut self, item: crate::DragItem) -> bool {
+        if !self.pointer.os_drag || item.is_empty() || self.edit.input_click.captured() {
+            return false;
+        }
+        let (path, press, activation) = {
+            let Some(held) = self.pointer.press.held() else { return false };
+            if held.button != crate::PointerButton::Primary || held.drag_handler.is_none() {
+                return false;
+            }
+            (held.path.clone(), held.at, held.activation)
+        };
+        let at = self.pointer.pos.unwrap_or(press);
+        let live = self.live_index(&path);
+        let (node_path, rect, bounds, on_start, on_end) = match live {
+            Some(i) => {
+                let n = self.tree.node(i);
+                let r = self.offset_xywh_for_presented(
+                    i,
+                    self.paint.drawn.get(i).copied().unwrap_or_else(|| self.target_rect_in_window(i)),
+                );
+                let clip = self.presented_clip_for(
+                    i,
+                    self.screen_clip_of_parent(n.parent()).map(|v| v / self.env.scale),
+                    false,
+                );
+                let (x0, y0) = (r[0].max(clip[0]), r[1].max(clip[1]));
+                let rect = [
+                    x0,
+                    y0,
+                    ((r[0] + r[2]).min(clip[2]) - x0).max(0.0),
+                    ((r[1] + r[3]).min(clip[3]) - y0).max(0.0),
+                ];
+                (
+                    n.path.clone(),
+                    rect,
+                    r,
+                    n.handlers.on_drag_start.clone(),
+                    n.handlers.on_drag_end.clone(),
+                )
+            }
+            None => (
+                types::NodePath::from(path.as_str()),
+                [at.0, at.1, 0.0, 0.0],
+                [at.0, at.1, 0.0, 0.0],
+                None,
+                None,
+            ),
+        };
+        if !self.cancel_drag_at_with(self.pointer.pos, false) {
+            return false;
+        }
+        self.pointer.note_button_up(crate::PointerButton::Primary);
+        self.pointer_leave();
+        self.pointer.app_drag.push_handoff_fallbacks(&path, on_start, on_end);
+        log_event!(self, "drag-out {path}");
+        self.drop_drag_out_request();
+        self.frame.queue.push_press(Action::DragStart(node_path), activation);
+        self.pointer.drag_out_request = Some(crate::drag_out::DragOutStart {
+            path,
+            item,
+            rect,
+            bounds,
+            press,
+        });
         true
     }
 

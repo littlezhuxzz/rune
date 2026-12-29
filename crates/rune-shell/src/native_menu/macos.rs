@@ -123,7 +123,8 @@ unsafe extern "C-unwind" fn menu_target_perform(
         && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (id, sink) = (id.clone(), sink.clone());
             let run: Arc<dyn Fn() + Send + Sync> = Arc::new(move || sink(&id));
-            if !*keys_first || !super::standard_macos::defer_key(run.clone()) {
+            let defer = *keys_first || rune_el::hooks::focus_claims_menu_keys();
+            if !defer || !super::standard_macos::defer_key(run.clone()) {
                 run();
             }
         }))
@@ -566,6 +567,7 @@ unsafe fn build_item(
                 let (): () = msg_send![&item, setAlternate: objc_bool(d.meta.alternate)];
             }
             super::set_key_equivalent(&item, d.meta.equivalent.as_ref());
+            apply_badge(&item, &d.meta.title, d.meta.badge.as_deref());
             targets.push(target);
             item
         }
@@ -606,8 +608,21 @@ unsafe fn build_item(
             unsafe {
                 let (): () = msg_send![&item, setAlternate: objc_bool(d.meta.alternate)];
             }
+            apply_badge(&item, &d.meta.title, d.meta.badge.as_deref());
             item
         }
+    }
+}
+
+fn apply_badge(item: &NSMenuItem, title: &str, badge: Option<&str>) {
+    let Some(badge) = badge.filter(|b| !b.is_empty()) else { return };
+    #[cfg(feature = "desktop-shell")]
+    let applied = crate::popup_menu::macos::set_badge(item, badge);
+    #[cfg(not(feature = "desktop-shell"))]
+    let applied = false;
+    if !applied {
+        let fallback = crate::popup_menu::format_title_with_badge(title, Some(badge));
+        item.set_title(&NSString::from_str(&fallback));
     }
 }
 
@@ -691,7 +706,7 @@ impl Drop for Native {
 }
 
 fn collect_repeats(item: &Retained<NSMenuItem>, out: &mut Vec<super::repeat_macos::Item>) {
-    if !super::repeat_macos::available(item) {
+    if !super::repeat_macos::visible(item) {
         return;
     }
     if let Some(menu) = item.submenu() {
@@ -708,9 +723,12 @@ fn collect_repeats(item: &Retained<NSMenuItem>, out: &mut Vec<super::repeat_maco
             // SAFETY: verified `RuneNativeMenuTarget` via `isKindOfClass:`.
             let target: Retained<MenuTarget> = unsafe { target.cast::<MenuTarget>() };
             let Action { id, enabled, keys_first, sink } = target.ivars();
-            if *enabled && *keys_first {
-                let (id, sink) = (id.clone(), sink.clone());
-                out.push((item.clone(), Arc::new(move || sink(&id))));
+            if *keys_first {
+                let run = enabled.then(|| {
+                    let (id, sink) = (id.clone(), sink.clone());
+                    Arc::new(move || sink(&id)) as super::repeat_macos::ActionFn
+                });
+                out.push((item.clone(), run));
             }
         }
     }

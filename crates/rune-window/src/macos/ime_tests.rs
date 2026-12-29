@@ -1,6 +1,6 @@
 //! Unit tests for macOS [`MacosIme`] purpose handling and auto-repeat IME routing.
 
-use super::ime::{ImeState, InsertTextAction, MacosIme};
+use super::ime::{ImeState, InsertTextAction, MacosIme, should_defer_option_dead_key, single_dead_key_accent};
 use crate::window::ImePurpose;
 
 #[test]
@@ -81,6 +81,26 @@ fn normal_and_password_purposes_keep_routing_repeats_to_ime() {
 
     ime.set_purpose(ImePurpose::Normal);
     assert!(ime.should_route_key_down_to_ime(true, true, false));
+}
+
+#[test]
+fn option_dead_key_deferral_matches_only_fresh_unmapped_option_dead_keys() {
+    assert!(should_defer_option_dead_key(false, false, true, false, false, false, Some("")));
+    assert!(should_defer_option_dead_key(false, false, true, false, false, false, None));
+    // Already composing, repeat, non-Option, Ctrl/Cmd, OptionAsAlt, or printable Option+O stay as-is.
+    assert!(!should_defer_option_dead_key(true, false, true, false, false, false, Some("")));
+    assert!(!should_defer_option_dead_key(false, true, true, false, false, false, Some("")));
+    assert!(!should_defer_option_dead_key(false, false, false, false, false, false, Some("")));
+    assert!(!should_defer_option_dead_key(false, false, true, true, false, false, Some("")));
+    assert!(!should_defer_option_dead_key(false, false, true, false, true, false, Some("")));
+    assert!(!should_defer_option_dead_key(false, false, true, false, false, true, Some("")));
+    assert!(!should_defer_option_dead_key(false, false, true, false, false, false, Some("ø")));
+
+    assert_eq!(single_dead_key_accent("´"), Some('´'));
+    assert_eq!(single_dead_key_accent("˜"), Some('˜'));
+    assert_eq!(single_dead_key_accent(""), None);
+    assert_eq!(single_dead_key_accent("ab"), None);
+    assert_eq!(single_dead_key_accent("\n"), None);
 }
 
 #[test]
@@ -165,4 +185,232 @@ fn quoted_keystroke_binding_registration_disables_default_without_clobbering_use
             "explicit user NSQuotedKeystrokeBinding must override registration domain",
         );
     });
+}
+
+#[test]
+fn lazy_input_context_activates_when_responder_becomes_active_while_allowed() {
+    use super::ime::{InputContextAction, LazyInputContext};
+
+    let mut ctx = LazyInputContext::default();
+    // Enabling IME before the window is key / view is first responder defers activation.
+    assert_eq!(ctx.on_ime_allowed_changed(true, false), InputContextAction::None);
+    assert!(!ctx.is_created());
+
+    // Becoming first responder in a non-key window or while IME is disallowed stays deferred.
+    assert_eq!(ctx.on_responder_activated(true, false), InputContextAction::None);
+    assert_eq!(ctx.on_responder_activated(false, true), InputContextAction::None);
+
+    // Becoming active first responder in a key window while IME is allowed activates the context.
+    assert_eq!(ctx.on_responder_activated(true, true), InputContextAction::Activate);
+    ctx.mark_created();
+    assert_eq!(ctx.on_responder_activated(true, true), InputContextAction::Activate);
+    assert_eq!(ctx.on_responder_activated(false, true), InputContextAction::None);
+}
+
+#[test]
+fn standalone_character_palette_insert_text_commits_directly_without_marked_text() {
+    let mut ime = MacosIme::default();
+    assert_eq!(ime.state(), ImeState::Disabled);
+    for emoji in ["😀", "👍🏽", "❤️", "👨‍👩‍👧"] {
+        assert_eq!(ime.insert_text(false, emoji), InsertTextAction::CommitDirect);
+    }
+    assert!(ime.set_marked_text(false));
+    assert_eq!(ime.state(), ImeState::Ground);
+    assert_eq!(ime.insert_text(false, "😀"), InsertTextAction::CommitDirect);
+    assert_eq!(ime.insert_text(false, ""), InsertTextAction::None);
+}
+
+#[test]
+fn unmark_text_commits_insertable_text_and_tracks_key_down_phase() {
+    use super::ime::UnmarkTextAction;
+
+    let mut ime = MacosIme::default();
+    assert_eq!(ime.unmark_text("にほ"), UnmarkTextAction::None);
+    assert_eq!(ime.state(), ImeState::Disabled);
+    ime.discard_marked_text();
+    assert_eq!(ime.state(), ImeState::Disabled);
+
+    // Idle unmarkText commits non-empty insertable text and clears empty/control text.
+    assert!(ime.set_marked_text(true));
+    assert_eq!(ime.unmark_text("にほ"), UnmarkTextAction::Commit);
+    assert_eq!(ime.state(), ImeState::Ground);
+
+    assert!(!ime.set_marked_text(true));
+    assert_eq!(ime.unmark_text(""), UnmarkTextAction::ClearOnly);
+    assert_eq!(ime.state(), ImeState::Ground);
+
+    for rejected in ["\n", "\r\n", "\x1b", "a\0b"] {
+        assert!(!ime.set_marked_text(true));
+        assert_eq!(ime.unmark_text(rejected), UnmarkTextAction::ClearOnly);
+        assert_eq!(ime.state(), ImeState::Ground);
+    }
+
+    // Inside keyDown:, unmarkText commits and suppresses the key unless a printable delimiter
+    // follows, matching insertText: semantics.
+    assert!(!ime.set_marked_text(true));
+    let frame = ime.begin_key_down();
+    assert_eq!(ime.unmark_text("にほ"), UnmarkTextAction::Commit);
+    assert_eq!(ime.state(), ImeState::Committed);
+    assert!(!ime.do_command_by_selector(false, true));
+    assert!(!ime.finish_key_down(frame, true));
+    assert_eq!(ime.state(), ImeState::Ground);
+
+    assert!(!ime.set_marked_text(true));
+    let frame = ime.begin_key_down();
+    assert_eq!(ime.unmark_text("にほ"), UnmarkTextAction::Commit);
+    assert_eq!(ime.insert_text(false, " "), InsertTextAction::None);
+    assert!(ime.finish_key_down(frame, true));
+    assert_eq!(ime.state(), ImeState::Ground);
+
+    // discard_marked_text resets Preedit to Ground without committing.
+    assert!(!ime.set_marked_text(true));
+    ime.discard_marked_text();
+    assert_eq!(ime.state(), ImeState::Ground);
+}
+
+#[allow(unsafe_code)]
+pub(super) fn unmark_text_commits_and_preserves_ime_document_on_main(mtm: super::MainThreadMarker) {
+    use std::cell::RefCell;
+    use std::ptr;
+    use std::rc::Rc;
+
+    use rune_objc::app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use rune_objc::foundation::{NSAttributedString, NSNotFound};
+    use rune_objc::{NSRange, NSString, NSUInteger, msg_send};
+
+    use super::app::RuneApplicationDelegate;
+    use super::event_loop::PanicInfo;
+    use super::window_delegate::RuneWindowDelegate;
+    use crate::event::{Event, Ime, WindowEvent};
+    use crate::platform::macos::MacosImeDocument;
+    use crate::window::WindowAttributes;
+
+    // SAFETY: `mtm` proves execution on the AppKit main thread.
+    let app = unsafe { NSApplication::shared_application() };
+    let _ = app.set_activation_policy(NSApplicationActivationPolicy::Accessory);
+
+    let app_delegate =
+        RuneApplicationDelegate::new(mtm, None, false, false, false, Rc::new(PanicInfo::default()));
+    app_delegate.set_is_running(true);
+    // SAFETY: `app_delegate` conforms to `NSApplicationDelegate` and is cleared below.
+    unsafe { app.set_delegate(Some(app_delegate.as_any_object())) };
+
+    let mut attrs = WindowAttributes::default();
+    attrs.visible = false;
+    let window_delegate =
+        RuneWindowDelegate::new(&app_delegate, attrs, mtm).expect("create RuneWindowDelegate");
+    let view = window_delegate.view();
+    let not_found = NSRange::new(NSNotFound as NSUInteger, 0);
+
+    let prefix = || -> Option<String> {
+        // SAFETY: `view` is a live `RuneView` implementing `NSTextInputClient` on the main thread.
+        unsafe {
+            let raw: *mut NSAttributedString = msg_send![
+                view.as_any_object(),
+                attributedSubstringForProposedRange: NSRange::new(0, 4),
+                actualRange: ptr::null_mut::<NSRange>()
+            ];
+            raw.as_ref().map(|s| s.string().to_string_utf8())
+        }
+    };
+    let set_marked = |text: &str, utf16_len: usize| {
+        let ns = NSString::from_str(text);
+        // SAFETY: `view` is a live `RuneView` and `ns` stays alive across the message send.
+        unsafe {
+            let (): () = msg_send![
+                view.as_any_object(),
+                setMarkedText: ns.as_objc_ptr(),
+                selectedRange: NSRange::new(utf16_len, 0),
+                replacementRange: not_found
+            ];
+        }
+    };
+    let unmark = || {
+        // SAFETY: `view` is a live `RuneView` implementing `NSTextInputClient` on the main thread.
+        unsafe {
+            let (): () = msg_send![view.as_any_object(), unmarkText];
+        }
+    };
+    let doc = || MacosImeDocument {
+        text: "some words".into(),
+        selection: 10..10,
+        start_offset: 0,
+    };
+
+    let events: Rc<RefCell<Vec<Ime>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    app_delegate.set_event_handler(
+        move |event, _| {
+            if let Event::WindowEvent {
+                event: WindowEvent::Ime(ime @ (Ime::Preedit(..) | Ime::Commit(_))),
+                ..
+            } = event
+            {
+                sink.borrow_mut().push(ime);
+            }
+        },
+        || {
+            view.ime_set_allowed(true);
+            view.set_ime_document(Some(doc()));
+            assert_eq!(prefix().as_deref(), Some("some"));
+
+            // `unmarkText` commits active marked text after clearing preedit and keeps the document.
+            set_marked("にほ", 2);
+            unmark();
+            assert!(!view.ime_has_marked_text());
+            assert_eq!(prefix().as_deref(), Some("some"));
+            assert_eq!(
+                std::mem::take(&mut *events.borrow_mut()),
+                vec![
+                    Ime::Preedit("にほ".into(), Some((6, 6))),
+                    Ime::Preedit(String::new(), None),
+                    Ime::Commit("にほ".into()),
+                ],
+            );
+
+            // `unmarkText` without marked text does not emit a spurious commit.
+            unmark();
+            assert_eq!(
+                std::mem::take(&mut *events.borrow_mut()),
+                vec![Ime::Preedit(String::new(), None)],
+            );
+
+            // `discard_marked_text` drops composition without committing and keeps the document.
+            set_marked("かな", 2);
+            events.borrow_mut().clear();
+            let _ = view.discard_marked_text();
+            assert!(!view.ime_has_marked_text());
+            assert!(
+                !events.borrow().iter().any(|e| matches!(e, Ime::Commit(_))),
+                "discard_marked_text must not commit discarded text",
+            );
+            assert_eq!(prefix().as_deref(), Some("some"));
+
+            // Disabling IME still clears the published document.
+            view.ime_set_allowed(false);
+            assert_eq!(prefix(), None);
+
+            // Discarding marked text before `set_ime_document(None)` clears the document on cancel.
+            view.ime_set_allowed(true);
+            view.set_ime_document(Some(doc()));
+            set_marked("あ", 1);
+            let _ = view.discard_marked_text();
+            view.set_ime_document(None);
+            assert_eq!(prefix(), None);
+        },
+    );
+
+    drop(view);
+    drop(window_delegate);
+    // SAFETY: Main thread; detach delegate before dropping it.
+    unsafe { app.set_delegate(None) };
+}
+
+#[test]
+fn unmark_text_commits_and_preserves_ime_document() {
+    super::event_loop_tests::run_child_expect(
+        "unmark_text_commits_and_preserves_ime_document",
+        0,
+        true,
+    );
 }

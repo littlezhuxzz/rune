@@ -61,7 +61,7 @@ impl crate::raster::RasterState {
         out: &mut Vec<GlyphQuad>,
     ) -> Placed {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "web-browser"))]
-        if crate::fonts::platform_face::is(&face.font) {
+        if crate::fonts::WEB_PLATFORM_TEXT || crate::fonts::platform_face::is(&face.font) {
             if let Some(effect) = self.glyph_effect {
                 return self.push_platform_effect_glyph(atlas, face, glyph, at, k, ink, byte, effect, out);
             }
@@ -110,6 +110,9 @@ impl crate::raster::RasterState {
     #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
     pub fn push_glyph_atlas_run(&mut self, atlas: &mut Atlas, run: &mut ResolvedAtlasRun, face: &Face, coords: &[i16], glyph: u32, at: [f32; 2], pen: ([f32; 2], [u8; 2]), ink: u32, byte: u32, out: &mut Vec<GlyphQuad>) -> Placed {
+        if crate::fonts::WEB_PLATFORM_TEXT {
+            return Placed::Empty(pen.1);
+        }
         let [gx, gy] = at;
         let ([fx, fy], [subpx, subpy]) = pen;
         let glide = self.glide;
@@ -119,9 +122,9 @@ impl crate::raster::RasterState {
             run.cached_ink = Some(ink);
             if direct_write {
                 run.gamma = self.windows.bucket(ink);
-                run.dilation = u32::from(run.gamma);
+                run.dilation = u32::from(run.gamma) | (u32::from(self.tuning.contrast_key()) << 8);
             } else {
-                let radius = self.apple.radius(ink, font_size) * if windfoil { outline::TEXT_WEIGHT } else { 1.0 };
+                let radius = self.apple.radius(ink, font_size) * self.dilation_weight(windfoil);
                 run.radius = radius;
                 run.dilation = (radius as f32).to_bits();
             }
@@ -303,7 +306,7 @@ impl crate::raster::RasterState {
                             match res {
                                 Some((data, at)) if at.width > 0 && at.height > 0 && data.iter().any(|&c| c != 0) => {
                                     if let Some(lum) = lum {
-                                        let table = windows::skia_gamma::table(lum);
+                                        let table = windows::skia_gamma::table_with_contrast(lum, self.windows.contrast());
                                         data.iter_mut().for_each(|c| *c = table[*c as usize]);
                                     }
                                     match atlas.put(at.width, at.height, data, at.left, at.top) {

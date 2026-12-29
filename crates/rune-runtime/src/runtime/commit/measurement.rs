@@ -122,6 +122,7 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub content_sizing: crate::ContentSizing,
     #[doc(hidden)] pub content_limits: crate::overlay::sizing::SizeLimits,
     #[doc(hidden)] pub system_reduced_motion: bool,
+    #[doc(hidden)] pub natural_scrolling: Option<bool>,
     #[doc(hidden)] pub double_click_interval: f64,
     #[doc(hidden)] pub pointer_locked: bool,
     #[doc(hidden)] pub window_focused: bool,
@@ -137,6 +138,8 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub edr_headroom: Rc<std::cell::Cell<crate::EdrHeadroom>>,
     #[doc(hidden)] pub shader_statuses: cx::shader_status::ShaderStatusCell,
     #[doc(hidden)] pub network_status: Rc<std::cell::Cell<crate::NetworkStatus>>,
+    #[doc(hidden)] pub input_source: Rc<crate::InputSource>,
+    #[doc(hidden)] pub input_source_gen: Rc<std::cell::Cell<u64>>,
     #[doc(hidden)] pub shortcuts_inhibit_status: Rc<std::cell::Cell<crate::ShortcutsInhibitStatus>>,
     #[doc(hidden)] pub blur_allowed: Rc<std::cell::Cell<bool>>,
     #[doc(hidden)] pub system_screen_reader: Rc<std::cell::Cell<bool>>,
@@ -151,6 +154,7 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub system_chrome: Rc<std::cell::Cell<crate::SystemChrome>>,
     #[doc(hidden)] pub window_backdrop: crate::WindowBackdrop,
     #[doc(hidden)] pub window_backdrop_supported: u8,
+    #[doc(hidden)] pub native_view_under_supported: bool,
     #[doc(hidden)] pub renderer_kind: crate::RendererKind,
     #[doc(hidden)] pub render_tier: Option<crate::RenderTier>,
     #[doc(hidden)] pub gpu_adapter_info: Option<std::sync::Arc<rune_core::AdapterInfo>>,
@@ -243,6 +247,7 @@ impl std::ops::DerefMut for MeasureTree<'_> {
     #[doc(hidden)] pub shader_status_reads: Vec<u64>,
     pub(super) shader_reads_epoch: std::cell::Cell<Option<measure::scratch::ScratchEpoch>>,
     #[doc(hidden)] pub network_status_read: bool,
+    #[doc(hidden)] pub input_source_read: bool,
     #[doc(hidden)] pub shortcuts_inhibit_status_read: bool,
     #[doc(hidden)] pub blur_allowed_read: bool,
     #[doc(hidden)] pub system_screen_reader_read: bool,
@@ -507,6 +512,34 @@ pub(crate) fn restore_departing_glides(
     }
 }
 
+/// Clears `ComputeSize` caches retained by `LayoutStore::abort_full_commit` on deferred-offscreen
+/// nodes woken during a discarded full commit (and their cached ancestors, so the row root stays
+/// uncached and no `AlreadyEmpty` barrier is left behind).
+#[cold]
+#[inline(never)]
+fn clear_restored_deferred_caches(
+    tree: &types::TreeState,
+    slots: &[types::NodeSlot],
+    layout: &mut LayoutEngine,
+) {
+    for &s in slots {
+        let Some(n) = tree.get_node(s) else { continue };
+        if !n.deferred_offscreen() {
+            continue;
+        }
+        let mut cur = Some(s);
+        while let Some(cs) = cur {
+            let Some(cn) = tree.get_node(cs) else { break };
+            if layout.has_cached_layout(cn.taffy) {
+                layout.clear_slot_cache(cn.taffy);
+            } else if cs != s {
+                break;
+            }
+            cur = cn.parent();
+        }
+    }
+}
+
 impl CommitState {
     /// Rolls back tentative in-place commit mutations on `tree` (or returns a non-committing
     /// probe's scratch tree) and recycles `measured`'s buffers before a commit pass re-measures.
@@ -530,7 +563,18 @@ impl CommitState {
                     measured.layout.restore_and_clear_prev_boxes();
                 }
             }
+            let mut restored_deferred = Vec::new();
+            if matches!(measured.commit_phase, LayoutCommitPhase::Full) && measured.undo.saved_valid {
+                for &(s, ref prev) in &measured.undo.updated_nodes {
+                    if prev.deferred_offscreen() {
+                        restored_deferred.push(s);
+                    }
+                }
+            }
             tree.rollback_undo(&mut measured.undo);
+            if !restored_deferred.is_empty() {
+                clear_restored_deferred_caches(tree, &restored_deferred, &mut measured.layout);
+            }
             crate::runtime::commit::flatten::plain_reuse::restore_deferred_text_undo(
                 tree,
                 &mut self.memo_reuse.defer_patch_undo,

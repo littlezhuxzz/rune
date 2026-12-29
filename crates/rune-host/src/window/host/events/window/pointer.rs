@@ -188,6 +188,7 @@ impl Host {
 
     #[doc(hidden)] pub fn on_cursor_left(&mut self) {
         super::super::clear_suppressed_scroll_hover(self.app.rt().residency_window_id());
+        let shown = self.life.shown();
         let Some(l) = self.win.as_mut() else { return };
         drain_wayland_serial(self.wayland, &l.window);
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
@@ -200,6 +201,12 @@ impl Host {
         if !skip_leave {
             app.rt_mut().pointer_leave();
         }
+        // A hidden macOS panel briefly ordered in/out at alpha zero for `Panel::prewarm` still
+        // receives `CursorLeft` from its tracking rect when the pointer rests inside its frame;
+        // clear hover without scheduling another hidden prewarm frame.
+        if !shown {
+            return;
+        }
         let focused = l.window.has_focus();
         l.apply_cursor_core(app.rt(), focused);
         l.request_redraw();
@@ -208,6 +215,11 @@ impl Host {
 
     /// Cancels active pointer presses/drags on OS capture loss without synthesizing a button-up
     /// click, then syncs the OS cursor and requests a redraw.
+    ///
+    /// On Wayland, `wl_data_device.start_drag` causes the compositor to revoke pointer focus
+    /// (`wl_pointer.leave` while the button is still held), which arrives as `CaptureLost`. Keep
+    /// an active in-app payload drag owned by this window alive while the compositor's DnD grab
+    /// owns drop and cancellation, matching `on_focus_prologue` and `on_touch`.
     #[doc(hidden)] pub fn on_capture_lost(&mut self) {
         self.control_click = false;
         super::super::clear_suppressed_scroll_hover(self.app.rt().residency_window_id());
@@ -216,7 +228,17 @@ impl Host {
             return;
         };
         let app = &mut *self.app;
-        app.rt_mut().cancel_pointer();
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        let keep_app_drag = self.wayland
+            && app.rt().owns_active_app_drag()
+            && crate::platform::wayland::drop::owns_active_app_drag(&l.window);
+        #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+        let keep_app_drag = false;
+        if keep_app_drag {
+            app.rt_mut().cancel_pointer_keep_app_drag();
+        } else {
+            app.rt_mut().cancel_pointer();
+        }
         let focused = l.window.has_focus();
         l.apply_cursor_core(app.rt(), focused);
         l.request_redraw();
@@ -313,6 +335,10 @@ impl Host {
     }
 
     fn dispatch_mouse_button(&mut self, state: ElementState, button: MouseButton, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        if state == ElementState::Pressed {
+            self.stop_draining_momentum_pace();
+        }
         let Some(l) = self.win.as_mut() else { return };
         let app = &mut *self.app;
         drain_wayland_serial(self.wayland, &l.window);
