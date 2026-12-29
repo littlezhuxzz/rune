@@ -708,6 +708,7 @@ impl OhosLayerHost {
         if !self.has_surface() || self.gpu_is_lost() {
             return EmbedFrame::default();
         }
+        let started = crate::time::now();
         let mut out = embed_frame::run_embed_frame_at(self, Some(at));
         // `poll`/`tx.wake_at` deadlines live in logical `rt.clock` (sum of frame `dt`s), not in
         // `wall_clock` (monotonic wall elapsed). Using wall-clock here saturated overdue logical
@@ -715,6 +716,7 @@ impl OhosLayerHost {
         out.wake_after_secs = out.wake_from_clock_secs;
         self.flush_frame_services();
         if out.drew {
+            self.rt.report_frame_drawn(crate::time::now(), started, 0.0);
             self.rt.notify_frame_presented();
             if !self.incoming_settled {
                 self.incoming_settled = true;
