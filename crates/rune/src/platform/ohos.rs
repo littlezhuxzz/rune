@@ -608,6 +608,15 @@ mod imp {
         waker()();
     }
 
+    /// Public wake entry for host bridges that need to schedule a frame from Rust.
+    pub fn wake() {
+        wake_now();
+    }
+
+    pub(crate) fn elapsed_secs() -> f64 {
+        HOST.with(|slot| slot.borrow().started_at.elapsed().as_secs_f64())
+    }
+
     unsafe fn copy_utf8(utf8: *const c_char, len: usize) -> Option<String> {
         if utf8.is_null() {
             return None;
@@ -996,7 +1005,12 @@ mod imp {
 }
 
 #[cfg(target_env = "ohos")]
-pub(crate) use imp::{wake_now as wake_ohos_host_now, with_host as with_ohos_host};
+pub(crate) use imp::{
+    elapsed_secs as ohos_touch_time_secs, wake_now as wake_ohos_host_now,
+    with_host as with_ohos_host,
+};
+#[cfg(target_env = "ohos")]
+pub use super::ohos_ext::bridge_ext::{open_url, reveal_path};
 
 #[cfg(target_env = "ohos")]
 pub(crate) use imp::ensure_target_host_hooks;
@@ -1010,6 +1024,8 @@ pub use imp::{
     rune_ohos_surface_changed, rune_ohos_surface_created, rune_ohos_surface_destroyed,
     rune_ohos_touch, start_registered_entry,
 };
+#[cfg(target_env = "ohos")]
+pub use imp::wake;
 
 #[cfg(test)]
 #[path = "ohos_tests.rs"]

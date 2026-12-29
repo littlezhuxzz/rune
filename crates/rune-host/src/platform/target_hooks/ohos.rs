@@ -10,7 +10,7 @@ use crate::platform::target_hooks::MobileIncomingSinks;
 use crate::runtime::{AppDriver, Env, Runtime, RuntimeCore, Waker};
 use crate::window::{WakeEvent, WindowHandle};
 use crate::windows::WindowSpec;
-use crate::{ColorScheme, Ime, KeyEvent, TouchPhase, WideColorBlend, WideColorDepth};
+use crate::{ColorScheme, Ime, KeyEvent, PointerKind, PointerMetrics, TouchPhase, WideColorBlend, WideColorDepth};
 
 /// Non-generic runtime, compositor, and input surface needed by `platform::ohos` to drive an
 /// embedded GPU layer host without knowing the app's state type `S`.
@@ -31,7 +31,34 @@ pub trait OhosRuntimeTarget {
     fn compositor_animating(&self) -> bool;
     fn release_compositor_gpu(&mut self);
     fn render_compositor(&mut self, args: CompositorArgs<'_>) -> bool;
+    fn compositor_supports_cpu(&self) -> bool { false }
+    fn render_cpu_compositor(
+        &mut self,
+        _args: crate::frame::compositor::CpuCompositorArgs<'_>,
+    ) -> crate::frame::compositor::CpuCompositorOutcome {
+        crate::frame::compositor::CpuCompositorOutcome {
+            painted: Err(crate::render::cpu_boot::NeedsGpu::Effect),
+            animating: false,
+        }
+    }
+    /// Reports a completed CPU-rendered frame to `App::on_frame_encoded` subscribers.
+    fn report_frame_drawn(&mut self, _at: crate::time::Instant, _started: crate::time::Instant, _update_ms: f64) {}
     fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, time: f64);
+    fn touch_ext(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        time: f64,
+        pen: bool,
+        metrics: Option<PointerMetrics>,
+    ) {
+        if !pen {
+            self.touch(id, phase, x, y, time);
+        }
+    }
+    fn pointer_move_ext(&mut self, _id: u64, _x: f32, _y: f32, _metrics: Option<PointerMetrics>) {}
     fn key(&mut self, ev: KeyEvent);
     fn ime(&mut self, ev: Ime);
     /// Connects `Shared` (AppHandle wake/updates) and binds the `WindowHandle` callback to `wake`.
@@ -94,6 +121,7 @@ impl ErasedOhosSpec {
             announced: false,
             ready_notified: false,
             incoming_taken: false,
+            frame_reports: None,
         });
         Self {
             key,
@@ -122,6 +150,7 @@ struct TypedOhosRuntime<S: 'static> {
     announced: bool,
     ready_notified: bool,
     incoming_taken: bool,
+    frame_reports: Option<crate::frame::encoded::FrameReports>,
 }
 
 impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
@@ -129,9 +158,11 @@ impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
         if self.rt.is_some() {
             return Ok(());
         }
-        let Some(app) = self.pending.take() else {
+        let Some(mut app) = self.pending.take() else {
             return Err("OHOS app was already taken".into());
         };
+        let encoded_hook = app.on_frame_encoded.take();
+        self.frame_reports = Some(crate::frame::encoded::FrameReports::new(encoded_hook, None));
         let (spec, state, shared, runtime_config) = app.try_into_parts(None)?;
         let mut rt = runtime_for_configured(&spec, state, viewport, env, wake, Some(runtime_config));
         if self.compositor.is_some() {
@@ -193,9 +224,68 @@ impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
         compositor::render(self.compositor.as_deref_mut(), rt, args)
     }
 
+    fn compositor_supports_cpu(&self) -> bool {
+        self.compositor.as_ref().is_some_and(|c| c.supports_cpu())
+    }
+
+    fn render_cpu_compositor(
+        &mut self,
+        args: crate::frame::compositor::CpuCompositorArgs<'_>,
+    ) -> crate::frame::compositor::CpuCompositorOutcome {
+        let Some(rt) = self.rt.as_deref_mut() else {
+            return crate::frame::compositor::CpuCompositorOutcome {
+                painted: Err(crate::render::cpu_boot::NeedsGpu::Effect),
+                animating: false,
+            };
+        };
+        crate::frame::compositor::render_cpu(self.compositor.as_deref_mut(), rt, args)
+    }
+
+    fn report_frame_drawn(
+        &mut self,
+        at: crate::time::Instant,
+        started: crate::time::Instant,
+        update_ms: f64,
+    ) {
+        if let Some(reports) = self.frame_reports.as_mut() {
+            reports.drawn(Some(at), None, started, update_ms);
+        }
+    }
+
     fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, time: f64) {
         if let Some(rt) = self.rt.as_deref_mut() {
             rt.touch(id, phase, x, y, time);
+        }
+    }
+
+    fn touch_ext(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        time: f64,
+        pen: bool,
+        metrics: Option<PointerMetrics>,
+    ) {
+        if let Some(rt) = self.rt.as_deref_mut() {
+            if pen {
+                match phase {
+                    TouchPhase::Started => rt.pointer_down_with(x, y, PointerKind::Pen, id, metrics),
+                    TouchPhase::Moved => rt.pointer_move_with(x, y, PointerKind::Pen, id, metrics),
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        rt.pointer_up_with(x, y, PointerKind::Pen, id, metrics)
+                    }
+                }
+            } else {
+                rt.touch_with_metrics(id, phase, x, y, time, metrics);
+            }
+        }
+    }
+
+    fn pointer_move_ext(&mut self, id: u64, x: f32, y: f32, metrics: Option<PointerMetrics>) {
+        if let Some(rt) = self.rt.as_deref_mut() {
+            rt.pointer_move_with(x, y, PointerKind::Pen, id, metrics);
         }
     }
 
