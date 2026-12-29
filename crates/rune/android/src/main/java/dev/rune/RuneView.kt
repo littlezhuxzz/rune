@@ -27,6 +27,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.InputType
@@ -156,6 +157,8 @@ open class RuneView @JvmOverloads constructor(
     private var lastNetworkStatusKey: Int = -1
     private var lastNetworkPathKey: String? = null
     private var contrastChangeListener: Any? = null
+    private var touchExplorationStateChangeListener:
+        AccessibilityManager.TouchExplorationStateChangeListener? = null
     private val activeImeAnimations: MutableSet<Any> =
         Collections.newSetFromMap(IdentityHashMap())
     private var imeAnimationPrepared = false
@@ -1223,12 +1226,24 @@ open class RuneView @JvmOverloads constructor(
         }
     }
 
-    private fun syncSystemAccessibility(uiContrastOverride: Float? = null) {
-        if (detached) return
+    private fun readTouchExplorationEnabled(): Boolean {
+        return try {
+            accessibilityManager?.isTouchExplorationEnabled == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun syncSystemAccessibility(
+        uiContrastOverride: Float? = null,
+        touchExplorationOverride: Boolean? = null,
+    ) {
+        if (detached || destroyed) return
         val animatorScale = readAnimatorDurationScale()
         val animatorsEnabled = readAnimatorsEnabled()
         val highTextContrast = readHighTextContrastEnabled()
         val uiContrast = uiContrastOverride ?: readUiModeContrast()
+        val touchExploration = touchExplorationOverride ?: readTouchExplorationEnabled()
         nativeSystemAccessibility(
             animatorScale != null,
             animatorScale ?: 1.0f,
@@ -1237,6 +1252,7 @@ open class RuneView @JvmOverloads constructor(
             highTextContrast,
             uiContrast != null,
             uiContrast ?: 0.0f,
+            touchExploration,
         )
     }
 
@@ -1422,6 +1438,28 @@ open class RuneView @JvmOverloads constructor(
                 }
             }
         }
+        if (touchExplorationStateChangeListener == null) {
+            val am = accessibilityManager
+            if (am != null) {
+                val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        syncSystemAccessibility(touchExplorationOverride = enabled)
+                    } else {
+                        mainHandler.post {
+                            if (!detached && !destroyed) {
+                                syncSystemAccessibility()
+                            }
+                        }
+                    }
+                }
+                try {
+                    am.addTouchExplorationStateChangeListener(listener)
+                    touchExplorationStateChangeListener = listener
+                } catch (_: Throwable) {
+                    // Ignore AccessibilityManager environments that refuse listeners.
+                }
+            }
+        }
     }
 
     private fun unregisterAccessibilityObservers() {
@@ -1446,6 +1484,15 @@ open class RuneView @JvmOverloads constructor(
                         // Ignore teardown races.
                     }
                 }
+            }
+        }
+        val touchExplorationListener = touchExplorationStateChangeListener
+        touchExplorationStateChangeListener = null
+        if (touchExplorationListener != null) {
+            try {
+                accessibilityManager?.removeTouchExplorationStateChangeListener(touchExplorationListener)
+            } catch (_: Throwable) {
+                // Ignore teardown races.
             }
         }
     }
@@ -2612,18 +2659,23 @@ open class RuneView @JvmOverloads constructor(
     }
 
     /**
-     * Opens a SAF `content://` URI with [mode] (`"r"` or `"wt"`) and returns a detached POSIX
-     * file descriptor owned by the caller. Called by Rust from worker threads via JNI.
+     * Opens a SAF `content://` URI with [mode] (`"r"` or `"wt"`) and returns a live
+     * [ParcelFileDescriptor] owned by the caller.
+     *
+     * Keeping the [ParcelFileDescriptor] open until after the caller closes its file stream and
+     * then calling [ParcelFileDescriptor.close] preserves Android's provider close-notification
+     * channel (so MediaStore rescans written files after the last byte and cloud providers commit
+     * completed uploads), unlike [ParcelFileDescriptor.detachFd] which signals detachment
+     * immediately. Called by Rust from worker threads via JNI.
      */
-    fun openDocumentFd(uriString: String, mode: String): Int {
+    fun openDocument(uriString: String, mode: String): ParcelFileDescriptor {
         val uri = Uri.parse(uriString)
         val scheme = uri.scheme
         if (scheme == null || !scheme.equals("content", ignoreCase = true) || uri.authority.isNullOrEmpty()) {
             throw SecurityException("only content:// URIs are supported")
         }
-        val pfd = context.applicationContext.contentResolver.openFileDescriptor(uri, mode)
+        return context.applicationContext.contentResolver.openFileDescriptor(uri, mode)
             ?: throw IOException("ContentResolver returned null descriptor for $uriString")
-        return pfd.detachFd()
     }
 
     /** Forwards a raw [Activity.onActivityResult] from a document picker back to Rust. */
@@ -3298,6 +3350,7 @@ open class RuneView @JvmOverloads constructor(
         highTextContrast: Boolean,
         hasUiContrast: Boolean,
         uiContrast: Float,
+        touchExplorationEnabled: Boolean,
     )
     private external fun nativeTextScale(fontScale: Float)
     private external fun nativeSetLocales(languageTags: String)

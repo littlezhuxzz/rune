@@ -3,6 +3,8 @@
 //! and serialization logic compiles on host test targets so it is unit-testable off-device.
 
 #[cfg(target_env = "ohos")]
+pub(crate) mod bridge_ext;
+#[cfg(target_env = "ohos")]
 pub(crate) mod c_abi;
 pub(crate) mod haptics;
 pub(crate) mod input;

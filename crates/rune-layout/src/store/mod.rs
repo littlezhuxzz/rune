@@ -23,11 +23,15 @@ mod prev;
 mod query;
 mod slot;
 mod splice;
+#[cfg(test)]
+mod splice_tests;
 mod tables;
 mod trim;
 #[cfg_attr(not(any(feature = "css-grid", test)), allow(dead_code))]
 pub(crate) mod uniform;
 
+#[doc(hidden)]
+pub use lifecycle::RehydrateSlot;
 #[doc(hidden)]
 pub use prev::PrevBoxesCursor;
 pub use slot::{BoxLayout, SlotChildIter, SlotId};
