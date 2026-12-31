@@ -546,6 +546,8 @@ impl Host {
             rt.host.open_urls_natively = interactive;
             if interactive {
                 rt.host.set_open_with_waker(waker.clone());
+                #[cfg(not(target_arch = "wasm32"))]
+                rt.host.set_open_url_waker(waker.clone());
             }
             #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
             {
@@ -657,6 +659,8 @@ impl Host {
             mac_chores: Default::default(),
             ends_app: false,
             closed_for_quit_cleanup: false,
+            retired_app_owner: false,
+            peer_guard: None,
             turn: any_host::Turn::Between,
             a11y_turn: super::events::A11yTurnState::default(),
             _incoming: incoming,

@@ -253,6 +253,7 @@ impl ActiveLoopBackend for WaylandActiveLoop {
             focused_seats: Vec::new(),
             entered_pointers: Vec::new(),
             active_touches: Default::default(),
+            #[cfg(feature = "wayland-full")] active_tablet_press: None,
             cursor: attrs.cursor,
             cursor_visible: true,
             cursor_dirty: false,
@@ -265,7 +266,7 @@ impl ActiveLoopBackend for WaylandActiveLoop {
             #[cfg(feature = "wayland-full")]
             ime_allowed: false,
             #[cfg(feature = "wayland-full")]
-            ime_purpose: Default::default(),
+            ime_purpose: Default::default(), #[cfg(feature = "wayland-full")] ime_private: false,
             #[cfg(feature = "wayland-full")]
             ime_cursor_area: None,
             #[cfg(feature = "wayland-full")]

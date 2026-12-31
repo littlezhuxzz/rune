@@ -343,3 +343,144 @@ fn text_box_trim_two_fonts_baseline_hit_test_and_input() {
     rt.frame(0.0);
     assert!((rect_of(&rt, "dyn")[3] - sans_cap).abs() <= tol);
 }
+
+#[test]
+fn text_box_trim_empty_keeps_font_height() {
+    struct State {
+        edit: TextEdit,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let style = TextStyle::new(13.0, 400.0).lh(24.0);
+        let mono = TextStyle::new(16.0, 400.0).lh(28.0).mono();
+        let field = |k: &'static str| {
+            text_input(&s.edit, style)
+                .key(k)
+                .w(120.0)
+                .text_box_trim(TextBoxTrim::Both)
+        };
+        col()
+            .items_start()
+            .child(text(s.edit.text.to_string()).key("label").font(style).text_box_trim(TextBoxTrim::Both))
+            .child(
+                text(s.edit.text.to_string())
+                    .key("label_cap")
+                    .font(style)
+                    .text_box_trim(TextBoxTrim::Both)
+                    .text_box_edge(TextBoxOver::Cap, TextBoxUnder::Alphabetic),
+            )
+            .child(
+                text(s.edit.text.to_string())
+                    .key("label_mono_ex")
+                    .font(mono)
+                    .text_box_trim(TextBoxTrim::Both)
+                    .text_box_edge(TextBoxOver::Ex, TextBoxUnder::Alphabetic),
+            )
+            .child(field("single").single_line())
+            .child(field("multi"))
+            .child(field("placeholder").single_line().placeholder("Name", crate::Color::WHITE))
+            .child(text("Below").key("below").font(style))
+    }
+
+    let keys = ["label", "label_cap", "label_mono_ex", "single", "multi", "placeholder"];
+    let tol_px = 1.0 / 32.0;
+    for scale in [1.0, 1.5, 2.0] {
+        let mut rt = Runtime::with_text(
+            State { edit: TextEdit::new("Read") },
+            view,
+            (400.0, 400.0),
+            Env::new(true, scale),
+            make_text_system(),
+        );
+        rt.frame(0.0);
+        let filled: Vec<f32> = keys.iter().map(|k| rect_of(&rt, k)[3] * scale).collect();
+        let below_y = rect_of(&rt, "below")[1] * scale;
+
+        rt.state.edit = TextEdit::new("");
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        for (k, before) in keys.iter().zip(filled) {
+            let after = rect_of(&rt, k)[3] * scale;
+            assert!(
+                (before - after).abs() <= tol_px,
+                "{scale}x {k}: filled {before} px vs empty {after} px"
+            );
+        }
+        let below_after = rect_of(&rt, "below")[1] * scale;
+        assert!(
+            (below_y - below_after).abs() <= tol_px,
+            "{scale}x below shifted: {below_y} px -> {below_after} px"
+        );
+    }
+}
+
+#[test]
+fn text_box_trim_expands_tight_lines_and_trims_max_lines() {
+    const LONG: &str = "Read the spec before changing the parser, then run every single test again";
+    fn view(_: &(), _: &mut Cx<()>) -> El {
+        let base = TextStyle::new(13.0, 400.0);
+        let tight = base.lh(11.0);
+        let roomy = base.lh(24.0);
+        let normal = base.lh(17.0);
+        col()
+            .items_start()
+            .child(text("Read").key("roomy_both").font(roomy).text_box_trim(TextBoxTrim::Both))
+            .child(text("Read").key("tight_raw").font(tight))
+            .child(text("Read").key("tight_both").font(tight).text_box_trim(TextBoxTrim::Both))
+            .child(text("Read").key("tight_start").font(tight).text_box_trim(TextBoxTrim::Start))
+            .child(text("Read").key("tight_end").font(tight).text_box_trim(TextBoxTrim::End))
+            .child(
+                text("Read")
+                    .key("roomy_cap")
+                    .font(roomy)
+                    .text_box_trim(TextBoxTrim::Both)
+                    .text_box_edge(TextBoxOver::Cap, TextBoxUnder::Alphabetic),
+            )
+            .child(
+                text("Read")
+                    .key("tight_cap")
+                    .font(tight)
+                    .text_box_trim(TextBoxTrim::Both)
+                    .text_box_edge(TextBoxOver::Cap, TextBoxUnder::Alphabetic),
+            )
+            .child(text("First\nSecond").key("tight_two_raw").font(tight))
+            .child(text("First\nSecond").key("tight_two_both").font(tight).text_box_trim(TextBoxTrim::Both))
+            .child(text("Read\nthe spec").key("two_both").font(normal).text_box_trim(TextBoxTrim::Both))
+            .child(text(LONG).key("clamp_both").font(normal).wrap().w(120.0).max_lines(2).text_box_trim(TextBoxTrim::Both))
+            .child(text(LONG).key("clamp_start").font(normal).wrap().w(120.0).max_lines(2).text_box_trim(TextBoxTrim::Start))
+            .child(text(LONG).key("clamp_roomy_raw").font(roomy).wrap().w(120.0).max_lines(2))
+            .child(text(LONG).key("clamp_roomy_end").font(roomy).wrap().w(120.0).max_lines(2).text_box_trim(TextBoxTrim::End))
+    }
+
+    for scale in [1.0, 1.5, 2.0] {
+        let mut rt = Runtime::with_text((), view, (400.0, 800.0), Env::new(true, scale), make_text_system());
+        rt.frame(0.0);
+        let h = |k: &str| rect_of(&rt, k)[3] * scale;
+
+        // Tight lines grow to the same font-metric box as roomy lines (within 1 device px rounding).
+        assert!((h("roomy_both") - h("tight_both")).abs() <= 1.0, "{scale}x: roomy={} tight={}", h("roomy_both"), h("tight_both"));
+        assert!((h("roomy_cap") - h("tight_cap")).abs() <= 1.0, "{scale}x: roomy_cap={} tight_cap={}", h("roomy_cap"), h("tight_cap"));
+
+        let raw = h("tight_raw");
+        let d_start = h("tight_start") - raw;
+        let d_end = h("tight_end") - raw;
+        let d_both = h("tight_both") - raw;
+        assert!(d_start > 0.0 && d_end > 0.0, "{scale}x: expected both sides to grow: start={d_start} end={d_end}");
+        assert!((d_start + d_end - d_both).abs() <= 1.0, "{scale}x: {d_start} + {d_end} vs {d_both}");
+
+        // Expanding a tight multi-line paragraph preserves the distance between baselines.
+        let l_raw = single_layout(&rt, "tight_two_raw");
+        let l_both = single_layout(&rt, "tight_two_both");
+        let step_raw = l_raw.line(1).unwrap().baseline() - l_raw.line(0).unwrap().baseline();
+        let step_both = l_both.line(1).unwrap().baseline() - l_both.line(0).unwrap().baseline();
+        assert!((step_raw - step_both).abs() <= 1e-3, "{scale}x: step {step_raw} vs {step_both}");
+        assert!(h("tight_two_both") > h("tight_two_raw"), "{scale}x: tight two-line should expand");
+
+        // `max_lines` trims the bottom of the last visible line.
+        assert!((h("two_both") - h("clamp_both")).abs() <= 1.0, "{scale}x: two={} clamp={}", h("two_both"), h("clamp_both"));
+        assert!(h("clamp_start") > h("clamp_both"), "{scale}x: start={} both={}", h("clamp_start"), h("clamp_both"));
+        assert!(h("clamp_roomy_end") < h("clamp_roomy_raw") - 1.0, "{scale}x: end={} raw={}", h("clamp_roomy_end"), h("clamp_roomy_raw"));
+    }
+}

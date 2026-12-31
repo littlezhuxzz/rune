@@ -40,9 +40,11 @@ use super::surface::{AndroidSurface, ChoreographerTarget};
 
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "tooling", feature = "hot", all(debug_assertions, feature = "json"), test)))]
 pub(crate) mod inspect;
+mod keyboard;
 mod lifecycle;
 #[cfg(target_os = "android")]
 mod pay;
+mod pointer_lock;
 pub(crate) mod render_error;
 mod saved_state;
 mod shutdown;
@@ -83,6 +85,7 @@ pub(crate) struct PageStack {
     refresh_hz: Option<f64>,
     host_visible: bool,
     host_focused: bool,
+    pending_pointer_ungrab: bool,
     pending_saved_states: std::collections::HashMap<String, Vec<u8>>,
     #[cfg(target_os = "android")]
     pending_pick_owner: Option<(u64, usize)>,
@@ -106,6 +109,7 @@ impl PageStack {
             refresh_hz: None,
             host_visible: false,
             host_focused: false,
+            pending_pointer_ungrab: false,
             pending_saved_states: std::collections::HashMap::new(),
             #[cfg(target_os = "android")]
             pending_pick_owner: None,
@@ -164,6 +168,7 @@ impl PageStack {
         self.env.keyboard_inset = points;
         self.sync_top_env();
     }
+
 
     pub(crate) fn set_display_features(&mut self, features: Vec<crate::DisplayFeature>) {
         self.env.display_features = if features.is_empty() { None } else { Some(std::rc::Rc::from(features)) };
@@ -279,17 +284,7 @@ impl PageStack {
         telemetry: crate::el::PointerTelemetry,
     ) {
         let (env, wake) = (self.env.clone(), self.waker.clone());
-        if let Some(top) = self.top_page_mut() {
-            top.mouse_button(x, y, button, pressed, telemetry, env, &wake);
-        }
-    }
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub(crate) fn cancel_pointer(&mut self) {
-        if let Some(top) = self.top_page_mut() { top.cancel_pointer(); }
-    }
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub(crate) fn pointer_leave(&mut self) {
-        if let Some(top) = self.top_page_mut() { top.pointer_leave(); }
+        if let Some(top) = self.top_page_mut() { top.mouse_button(x, y, button, pressed, telemetry, env, &wake); }
     }
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) fn wheel(&mut self, wheel: super::touch::AndroidWheel) {

@@ -54,12 +54,14 @@ impl Host {
     }
 
     #[doc(hidden)] pub fn show(&mut self, event_loop: &ActiveEventLoop) {
+        if self.retired_app_owner { return; }
         if let Some(t) = self.gpu_telemetry.as_deref_mut() { t.invalidate_gpu_meta(); }
         if self.launcher() { self.reveal_launcher(event_loop); return; }
         self.reveal(event_loop, Reveal::Show, None);
     }
 
     #[doc(hidden)] pub fn open(&mut self, event_loop: &ActiveEventLoop, token: Option<String>) {
+        if self.retired_app_owner { return; }
         if let Some(t) = self.gpu_telemetry.as_deref_mut() { t.invalidate_gpu_meta(); }
         if self.launcher() { self.reveal_launcher(event_loop); return; }
         // Always read and clear the process's initial startup token env on the first window so
@@ -326,7 +328,7 @@ impl Host {
     }
 
     #[doc(hidden)] pub fn focus(&mut self, event_loop: &ActiveEventLoop) {
-        if self.inspect_background_locked() {
+        if self.retired_app_owner || self.inspect_background_locked() {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -459,11 +461,7 @@ impl Host {
         }
         let mut queued_callbacks = false;
         for (link, token) in links {
-            let result = self.app.rt_mut().host.open_link_with_token(&link, token.as_deref());
-            if let Some(f) = link.opened.as_ref().and_then(rune_el::open_url::Opened::take) {
-                self.app.rt_mut().url_opened(f, result);
-                queued_callbacks = true;
-            }
+            queued_callbacks |= self.app.rt_mut().open_url_with_token(link, token.as_deref());
         }
         if queued_callbacks {
             self.deliver_url_opened_callbacks(event_loop);

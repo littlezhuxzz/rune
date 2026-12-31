@@ -65,6 +65,8 @@ pub(crate) mod ime_window;
 #[cfg(test)]
 mod ime_sync_tests;
 #[cfg(test)]
+mod ime_composing_caret_tests;
+#[cfg(test)]
 mod ime_window_tests;
 pub(crate) mod input;
 #[cfg(test)]
@@ -97,6 +99,8 @@ mod perf_hint_tests;
 pub(crate) mod picker;
 #[cfg(test)]
 mod picker_tests;
+#[cfg(test)]
+mod pointer_lock_tests;
 pub(crate) mod presence;
 pub(crate) mod prewarm;
 #[cfg(test)]

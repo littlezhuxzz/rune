@@ -290,7 +290,7 @@ pub use app::{
     IslandMemorySharing, LaunchReason, MAX_CRASH_REPORTS, MAX_SAVED_STATE_BYTES, NativeIoSource,
     QuitKeyEvent, QuitKeyResponse, QuitResponse, RELAUNCH_DROPS, RemoteNotificationCompletion, RemoteNotificationFetchResult,
     RuntimeMemory, SavedState, SavedStateRuntime, ServiceInput, SharedIslandMemory,
-    SurfaceConfigSummary, WebIsland, capture_color_info, extra_args, frame_sink_fn,
+    StallReport, SurfaceConfigSummary, WebIsland, capture_color_info, extra_args, frame_sink_fn,
     io_sources_supported, is_headless, launch_reason, launched_at_login,
     run, run_windows, run_windows_with, run_windows_with_args, run_windows_with_cpu_first,
     run_with, set_app_id, take_crash_reports, take_crash_reports_in, try_run_windows_with,
@@ -489,6 +489,8 @@ pub use growth::{GROWTH, StreamEdge, edge};
 #[cfg(feature = "full-runtime")]
 pub use haptics::{Haptic, HapticOutcome, ImpactStrength};
 #[cfg(feature = "full-runtime")]
+pub use image::AnimatedRgba;
+#[cfg(feature = "full-runtime")]
 pub use image::AnimationControl;
 #[cfg(feature = "full-runtime")]
 pub use image::BUDGET_HEAD_THRESHOLD;
@@ -504,6 +506,8 @@ pub use image::ColorInfo;
 pub use image::{CropRect, EncodeFormat};
 #[cfg(feature = "full-runtime")]
 pub use image::FrameRgba;
+#[cfg(feature = "full-runtime")]
+pub use image::FrameRgbaIter;
 #[cfg(feature = "full-runtime")]
 pub use image::GpuBudget;
 #[cfg(feature = "full-runtime")]
