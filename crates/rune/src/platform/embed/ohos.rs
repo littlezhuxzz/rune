@@ -419,7 +419,9 @@ impl OhosLayerHost {
         core_rt.set_color_scheme(color_scheme);
         core_rt.set_wide_color_depth(wide_color_depth);
         core_rt.set_system_dark(eff_dark);
+        core_rt.host.open_urls_natively = true;
         core_rt.host.file_dialogs = true;
+        core_rt.host.set_open_url_waker(wake.clone());
         core.configure_runtime(core_rt, now);
         crate::platform::target_hooks::ohos::register_ohos_open_url(
             crate::platform::ohos_ext::links::open_external_url,
@@ -492,7 +494,9 @@ impl OhosLayerHost {
         core_rt.set_color_scheme(color_scheme);
         core_rt.set_wide_color_depth(wide_color_depth);
         core_rt.set_system_dark(eff_dark);
+        core_rt.host.open_urls_natively = true;
         core_rt.host.file_dialogs = true;
+        core_rt.host.set_open_url_waker(wake.clone());
         core_rt.set_os_drag(false);
         core_rt.set_pointer_lock_supported(false);
         core_rt.set_outline_gliding(false);
