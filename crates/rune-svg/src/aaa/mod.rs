@@ -14,6 +14,7 @@
 //! walk (Skia takes it for a path it knows is convex; an icon's stroked outline or multi-part fill
 //! never is).
 
+mod accum;
 mod blit;
 mod clip;
 #[cfg(test)]
@@ -24,6 +25,8 @@ mod raster;
 #[cfg(test)]
 mod raster_tests;
 mod scan;
+#[cfg(test)]
+mod scan_tests;
 
 pub use crate::geom::{Cap, Command, Fill, Format, Join, Origin, Placement, Point, Transform, Vector};
 pub use raster::{Mask, Scratch, Style};

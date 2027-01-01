@@ -168,18 +168,19 @@ pub struct VulkanInstanceShared {
     pub api_version: u32,
     pub flags: InstanceFlags,
     pub enabled_extensions: Vec<&'static CStr>,
+    pub(crate) owns_raw: bool,
     pub(crate) wayland_surface_cache: super::surface_cache::WaylandSurfaceCache,
     #[cfg(target_os = "linux")]
-    _direct_drivers: Vec<vk::DynLib>,
-    _keep_alive: Option<Box<dyn core::any::Any + Send + Sync>>,
+    pub(crate) _direct_drivers: Vec<vk::DynLib>,
+    pub(crate) _keep_alive: Option<Box<dyn core::any::Any + Send + Sync>>,
     pub entry: vk::Entry,
 }
 
 impl Drop for VulkanInstanceShared {
     fn drop(&mut self) {
         // SAFETY: all child `VkSurfaceKHR` and `VkDevice` handles hold `Arc<VulkanInstanceShared>`,
-        // so by the time this drops no child objects remain live.
-        unsafe { self.raw.destroy_instance() };
+        // so by the time this drops no child objects remain live; adopted instances stay caller-owned.
+        if self.owns_raw { unsafe { self.raw.destroy_instance() }; }
     }
 }
 
@@ -293,7 +294,7 @@ impl VulkanInstance {
                 raw,
                 api_version,
                 flags,
-                enabled_extensions: extensions,
+                enabled_extensions: extensions, owns_raw: true,
                 wayland_surface_cache: super::surface_cache::WaylandSurfaceCache::new(),
                 #[cfg(target_os = "linux")]
                 _direct_drivers: direct_driver_libs,
@@ -310,9 +311,7 @@ impl VulkanInstance {
     /// Whether this instance was created via `VK_LUNARG_direct_driver_loading` exclusive mode.
     #[must_use]
     pub fn is_direct_driver_instance(&self) -> bool {
-        self.shared
-            .enabled_extensions
-            .contains(&vk::LUNARG_DIRECT_DRIVER_LOADING_NAME)
+        self.shared.enabled_extensions.contains(&vk::LUNARG_DIRECT_DRIVER_LOADING_NAME)
     }
 
     /// Enumerates all Vulkan physical devices exposing a graphics-capable queue family.
@@ -331,37 +330,32 @@ impl VulkanInstance {
     }
 
     /// Picks the best adapter matching `power` and optional `compatible_surface`.
-    pub fn request_adapter(
-        &self,
-        power: PowerPreference,
-        compatible_surface: Option<&VulkanSurface>,
-    ) -> Result<Option<VulkanAdapter>, VulkanError> {
+    pub fn request_adapter(&self, power: PowerPreference, compatible_surface: Option<&VulkanSurface>) -> Result<Option<VulkanAdapter>, VulkanError> {
+        self.request_adapter_with_fallback(power, false, compatible_surface)
+    }
+
+    pub(crate) fn request_adapter_with_fallback(&self, power: PowerPreference, force_fallback: bool, compatible_surface: Option<&VulkanSurface>) -> Result<Option<VulkanAdapter>, VulkanError> {
         let mut candidates = self.enumerate_adapters()?;
         if let Some(surface) = compatible_surface {
             candidates.retain(|a| surface.is_adapter_supported(a));
         }
-        // `min_by_key` returns the first minimum, preserving driver enumeration order on ties
-        // without instantiating a full sort over `VulkanAdapter`.
-        Ok(candidates.into_iter().min_by_key(|a| adapter_rank(a.info.device_type, power)))
+        Ok(select_adapter(candidates, power, force_fallback, |a| a.info.device_type))
     }
 }
 
+pub(crate) fn select_adapter<A>(candidates: impl IntoIterator<Item = A>, power: PowerPreference, force_fallback: bool, device_type: impl Fn(&A) -> DeviceType) -> Option<A> {
+    // `min_by_key` returns the first minimum, preserving driver enumeration order on ties.
+    candidates.into_iter().filter(|a| !force_fallback || device_type(a) == DeviceType::Cpu).min_by_key(|a| adapter_rank(device_type(a), power))
+}
+
 fn adapter_rank(ty: DeviceType, power: PowerPreference) -> u8 {
-    match power {
-        PowerPreference::HighPerformance => match ty {
-            DeviceType::DiscreteGpu => 0,
-            DeviceType::IntegratedGpu => 1,
-            DeviceType::VirtualGpu => 2,
-            DeviceType::Other => 3,
-            DeviceType::Cpu => 4,
-        },
-        PowerPreference::LowPower | PowerPreference::None => match ty {
-            DeviceType::IntegratedGpu => 0,
-            DeviceType::DiscreteGpu => 1,
-            DeviceType::VirtualGpu => 2,
-            DeviceType::Other => 3,
-            DeviceType::Cpu => 4,
-        },
+    let high = matches!(power, PowerPreference::HighPerformance);
+    match ty {
+        DeviceType::DiscreteGpu => u8::from(!high),
+        DeviceType::IntegratedGpu => u8::from(high),
+        DeviceType::VirtualGpu => 2,
+        DeviceType::Other => 3,
+        DeviceType::Cpu => 4,
     }
 }
 
