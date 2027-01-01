@@ -187,8 +187,12 @@ impl<S: 'static> OhosRuntimeTarget for TypedOhosRuntime<S> {
 
     fn with_driver(&mut self, f: &mut dyn FnMut(&mut RuntimeCore, &mut dyn AppDriver)) {
         if let Some(rt) = &mut self.rt {
-            let (core, mut app) = rt.split_mut();
-            f(core, &mut app);
+            // Frame stepping is an app turn: enter `App::turn_scope` like the desktop window
+            // hosts (and Android's `HostRuntime::with_driver`). Without it, every scoped call
+            // (input handlers, queued `AppHandle` updates drained before the frame) swaps the
+            // app's checked-out server half back into the peer vault, leaving the unscoped
+            // frame to render a different (stale or empty) copy of sessions/transcripts.
+            rt.with_scoped_driver(|core, app| f(core, app));
         }
     }
 
