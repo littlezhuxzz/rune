@@ -108,6 +108,7 @@ impl RuntimeCore {
                 || (cold.cancel_pointer && self.has_pointer_activity())
                 || (cold.handoff_drag_out.is_some() && self.owns_active_app_drag())
                 || (cold.start_drag_out.is_some() && self.has_held_primary_drag())
+                || (cold.set_drag_image.is_some() && (self.pointer.drags_open > 0 || self.pointer.active_drag_bounds.is_some()))
                 || cold.drag_window
                 || cold.cursor_override.is_some_and(|c| c != self.pointer.cursor_override)
                 || cold.ime_area_override.is_some_and(|a| self.ime_area_override_changes(a))
@@ -293,6 +294,8 @@ impl RuntimeCore {
         if !touch_handle_ops.is_empty() {
             self.apply_touch_handle_ops(app, touch_handle_ops);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.capture_shared_popup_tx_requests(tx);
         self.shell_request = self.shell_request.max(tx.take_cold(|cold| &mut cold.shell));
         if let Some(next) = tx.take_cold(|cold| &mut cold.quit_consent) {
             self.quit_consent = Some(match self.quit_consent {
@@ -486,6 +489,7 @@ impl RuntimeCore {
         if let Some(on) = tx.take_cold(|cold| &mut cold.wheel_glide) { self.set_wheel_glide(on); }
         if let Some(curve) = tx.take_cold(|cold| &mut cold.wheel_curve) { self.set_wheel_curve(curve); }
         if let Some(on) = tx.take_cold(|cold| &mut cold.trackpad_momentum) { self.set_trackpad_momentum(on); }
+        if let Some(m) = tx.take_cold(|cold| &mut cold.trackpad_scroll_multiplier) { self.set_trackpad_scroll_multiplier(m); }
         if let Some(spec) = tx.take_cold(|cold| &mut cold.key_scroll) { self.set_key_scroll(spec); }
         if let Some(spec) = tx.take_cold(|cold| &mut cold.focus_reveal) { self.set_focus_reveal(spec); }
         #[cfg(any(feature = "devtools", all(debug_assertions, feature = "json"), any(test, feature = "test-helpers")))]
@@ -502,6 +506,14 @@ impl RuntimeCore {
             if let Some(item) = tx.take_cold(|cold| &mut cold.start_drag_out) {
                 self.start_drag_out_from_held_drag(item);
             }
+        }
+        if let Some(image) = tx.take_cold(|cold| &mut cold.set_drag_image)
+            && self.pointer.os_drag
+            && (self.pointer.drags_open > 0
+                || self.pointer.drag_out_request.is_some()
+                || self.pointer.active_drag_bounds.is_some())
+        {
+            self.pointer.drag_image_request = Some(image);
         }
         if tx.take_cold(|cold| &mut cold.recover_panic) { self.recover_panic_at(self.now_clock()); }
         for key in tx.take_cold(|cold| &mut cold.recover_panic_at) { self.recover_panic_boundary(&key); }
