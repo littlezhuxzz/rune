@@ -76,6 +76,40 @@ rune bundle
 
 在 Windows 上使用 MSVC 工具链时仅需 Visual Studio C++ 构建工具；若使用 GNU 工具链，请额外安装 MSYS2 的 `mingw-w64-ucrt-x86_64-binutils` 并将其加入 `PATH`。
 
+## HarmonyOS NEXT 编译排查：启动白屏（`aws-lc-sys` 符号缺失）
+
+在 HarmonyOS 原生环境（Harmonybrew 等）编译依赖 `aws-lc-sys` 的下游应用（如 Darkline、OpenCode）时，若错误地覆盖了 `CC=clang`、`CXX=clang++`、`AR=llvm-ar`，会触发 `aws-lc-sys` 的 CMake 缓存重配问题（`CMAKE_C_COMPILER` / `CMAKE_ASM_COMPILER` 与 `ohos.toolchain.cmake` 缓存不一致），导致 ARM64 `.S` 汇编目标文件未被编入 `libaws_lc_*_crypto.a`。编译本身仍可能成功，但真机启动时 `MUSL-LDSO` 加载 `librune_app.so` 会失败并导致窗口白屏：
+
+```text
+MUSL-LDSO: relocating failed: symbol not found. dso=.../librune_app.so s=aws_lc_0_47_0_ChaCha20_ctr32_neon
+MMG: key:default/entry First: failed Error relocating .../librune_app.so: aws_lc_0_47_0_ChaCha20_ctr32_neon: symbol not found.
+ArkCompiler: [ecmascript] export objects of native so is undefined, so name is @normalized:Y&&&libentry.so&
+```
+
+**正确构建方式**：
+
+- 设置 `OHOS_SDK_NATIVE`（或 `OHOS_NDK_HOME`），**不要**在命令行或环境中全局覆盖 `CC`、`CXX`、`AR`（linker 通过 `.cargo/config.toml` 配置即可）：
+
+  ```sh
+  export OHOS_SDK_NATIVE=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk/default/openharmony/native
+  cargo build -p <app-ohos> --lib --profile <profile> --target aarch64-unknown-linux-ohos
+  ```
+
+- 如果已经触发过该问题，先删除损坏的 `aws-lc-sys` 构建缓存再重新编译：
+
+  ```sh
+  rm -rf target/aarch64-unknown-linux-ohos/<profile>/build/aws-lc-sys/*
+  ```
+
+- 打包 HAP 前，务必校验 `.so` 没有未定义的 `aws_lc` 符号，且 `DT_NEEDED` 仅包含 OHOS 系统库：
+
+  ```sh
+  llvm-readelf -sW --dyn-syms target/aarch64-unknown-linux-ohos/<profile>/librune_app.so | awk '$7 == "UND" && $8 ~ /aws_lc/'
+  llvm-readelf -d target/aarch64-unknown-linux-ohos/<profile>/librune_app.so | grep -E 'NEEDED|SONAME|RUNPATH|RPATH'
+  ```
+
+  第一条命令输出必须为空。
+
 ## 文档与资源
 
 - [核心文档](crates/rune/README.md)

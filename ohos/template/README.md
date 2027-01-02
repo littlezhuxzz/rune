@@ -161,6 +161,8 @@ rustup target add aarch64-unknown-linux-ohos
 
 # Optional: point at the OHOS native clang from DevEco SDK (adjust paths):
 export OHOS_NDK_HOME=/path/to/DevEco-Studio/sdk/default/openharmony/native
+# Or when using a standalone OpenHarmony native SDK directory (e.g. on-device HarmonyOS builds):
+# export OHOS_SDK_NATIVE=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk/default/openharmony/native
 # .cargo/config.toml (or CARGO_TARGET_* env):
 # [target.aarch64-unknown-linux-ohos]
 # linker = ".../llvm/bin/clang"
@@ -169,6 +171,18 @@ export OHOS_NDK_HOME=/path/to/DevEco-Studio/sdk/default/openharmony/native
 cargo build -p <app> --target aarch64-unknown-linux-ohos --release
 # Output: target/aarch64-unknown-linux-ohos/release/librune_app.so
 ```
+
+> **Troubleshooting — white screen on launch (`aws_lc_*_ChaCha20_ctr32_neon: symbol not found`):**
+> Do **not** override `CC`, `CXX`, or `AR` globally (e.g. `CC=clang CXX=clang++ AR=llvm-ar`) when building OHOS apps that depend on `aws-lc-sys` (such as Darkline or OpenCode). Overriding those variables makes `aws-lc-sys`'s CMake reconfigure against a different compiler than `ohos.toolchain.cmake`, which drops the ARM64 `.S` assembly objects from `libaws_lc_*_crypto.a`. The build still succeeds, but `MUSL-LDSO` fails to relocate `librune_app.so` on launch (`export objects of native so is undefined`), leaving a blank white window.
+>
+> Fix: set `OHOS_NDK_HOME` or `OHOS_SDK_NATIVE` without overriding `CC`/`CXX`/`AR`. If a build already hit this state, delete the stale `aws-lc-sys` build directory first (`rm -rf target/aarch64-unknown-linux-ohos/<profile>/build/aws-lc-sys/*`), rebuild, and verify before packaging:
+>
+> ```bash
+> llvm-readelf -sW --dyn-syms target/aarch64-unknown-linux-ohos/<profile>/librune_app.so | awk '$7 == "UND" && $8 ~ /aws_lc/'
+> llvm-readelf -d target/aarch64-unknown-linux-ohos/<profile>/librune_app.so | grep -E 'NEEDED|SONAME|RUNPATH|RPATH'
+> ```
+>
+> The first command must print nothing, and `DT_NEEDED` must list only OHOS system libraries.
 
 For the x86_64 emulator use `x86_64-unknown-linux-ohos` and `entry/libs/x86_64/`
 (plus `"x86_64"` in `abiFilters`).
